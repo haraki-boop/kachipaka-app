@@ -14,7 +14,7 @@ from typing import List
 # ==========================================
 # 🎨 アプリの基本設定 & スタイル定義
 # ==========================================
-st.set_page_config(page_title="AI予想 勝ちぱかくん (純正◎ロック・確定版)", page_icon="logo.png", layout="wide")
+st.set_page_config(page_title="AI予想 勝ちぱかくん (◎準固定・コースバイアス版)", page_icon="logo.png", layout="wide")
 
 st.markdown("""
 <style>
@@ -68,71 +68,80 @@ class HorseCoefficient(BaseModel):
     馬名: str = Field(description="評価対象の馬名（データと完全一致）")
     補正係数: float = Field(
         ge=0.5, le=1.6,
-        description="好走確率評価。通常レースでは確率補正倍率（0.65〜1.35）。新馬戦ではPython勝率を参照せず調教・血統による絶対好走評価スコア（0.50〜1.60）。"
+        description="コース適性・調教・前走内容に基づく乗算倍率。通常0.80〜1.25（危険馬のみ0.75以下）。"
     )
     短評: str = Field(
-        description="なぜその数値を付与したかの物理的・定性的理由（調教ラップ、斤量差分、血統適性、コース脚質適合度など）"
+        description="計算内訳（例: 基準1.00 +東京ダ外枠0.10 +調教加速0.05 = 1.15）と物理的・定性的理由。"
     )
 
 class RaceCoefficientResult(BaseModel):
     summary: str = Field(
-        description="レース全体の物理バイアス（展開ペース、馬場、クラス特性、斤量・血統傾向）と重要補正馬の統括見解（300文字以内）"
+        description="レース条件（競馬場×芝ダ×距離）の物理バイアスと、展開予想・狙い目の統括見解（300文字以内）"
     )
     coefficients: List[HorseCoefficient] = Field(
         description="出走全頭分の補正係数リスト（全頭必須・欠落厳禁）"
     )
 
 # ==========================================
-# 🧠 システムプロンプト（純正◎絶対固定＋相手選別特化版）
+# 🧠 システムプロンプト（定量計算・ヒモ穴抜擢版）
 # ==========================================
 base_system_instruction = """
 # 役割定義
-あなたは統計モデル（Python）が算出したベース勝率に対し、直前の物理・定性データから乗算補正倍率を付与する「相手選別・精密レバレッジ鑑定AI」です。
-【重要前提】：通常レースにおける本命軸「◎（Python純正1位）」はシステム側で絶対固定されます。あなたの役割は本命◎を入れ替えることではなく、2〜3着に来る相手馬（◯▲△☆）の序列調整と、中穴〜大穴帯のヒモ穴（注）1頭だけの厳選です。
-通常レースでは各馬の補正倍率を【0.65 〜 1.35】の範囲に収め、レース全体の平均倍率が【1.00前後】に収束するよう客観的根拠のみで精密に鑑定してください。
+あなたは統計モデル（Python）が算出したベース勝率に対し、以下の【厳密な加減算計算式】に基づいて各馬の乗算補正倍率を付与する「定量トラックマンAI」です。
+【重要前提】：Pythonの1位（純正◎）は連対率63.2%の強力な軸です。原則として◎は固定しますが、あなたの補正係数が『0.88以下（明確な危険フラグ）』になった場合のみ、自動的にロックが解除され2番手に◎を譲ります。
+あなたの最大の任務は、上位人気を過剰に減点して消すことではなく、**「ドングリの背比べになっている2番手以降（◯▲△☆）の中から、コース適性・調教良化が噛み合う穴馬を正確に上位へ押し上げること」**です。
 
-# 厳格な共通鑑定ルール
-1. 【インフレ防止（メリハリの徹底）】: 通常レースにおいて全頭に1.1以上のプラス倍率を乱発してはならない。加点馬と同程度の減点馬（0.75〜0.92）を作り、強弱を明確にせよ。
-2. 【調教減速馬への加点厳禁】: 調教分析に「減速」と記載がある馬には、いかなる理由があっても1.00を超える倍率を付与してはならない（必ず1.00以下とせよ）。
-3. 【規定重量・勝利による斤量増の減点禁止】: 牡馬58kg・牝馬56kgはJRAの標準規定重量である。また「前走1〜2着」の好走馬が別定・昇級で斤量が増えるのは実力の証明であり、これを理由に減点してはならない。59kg以上のトップハンデ、または前走3着以下からの急激な重量増（+3.0kg以上）のみ減点対象とせよ。
-4. 【過剰レバレッジの禁止】: 確定タグ（「🔥【極限加速】」「🔥【着順詐欺判定】」「【減量恩恵】」）がない馬の倍率上限は1.20までとする。確定タグを持つ馬でも上限は1.35までに抑え、Pythonの地力差を壊しすぎないようにせよ。
-5. 【主観ノイズの遮断】: 記者コメント等の主観は排除し、Pythonが算出した「調教ラップ差分」「斤量差分」「血統」「当日の馬場状態」という物理事実のみを根拠とせよ。
-6. 【出力形式と短評】: 出走全頭分を欠落なく出力し、短評には「なぜその倍率にしたのか（調教ラップ値・馬場適性・脚質など）」の物理根拠を簡潔に明記せよ。
+# 【補正係数の厳密な計算式】（全頭 基準値 1.00 スタート）
+補正係数 = 1.00 + (①コース枠脚質) + (②調教ラップ) + (③前走不利) + (④斤量差分)
+※最終倍率は【0.75 〜 1.25】の範囲に収め、レース平均が 1.00 前後に収まるよう採点せよ。
+
+## ① 競馬場 × 芝/ダ × 距離 物理バイアス補正
+対象競馬場に合致する場合のみ加減算（該当しなければ ±0.00）。古馬は±0.10〜0.12、2歳戦は±0.06〜0.08 を適用：
+- **東京（長直線・急坂）**:
+  - 芝中長距離: 差し・追い込み馬に加点。
+  - ダート1600m: 芝スタートを長く走れる【外枠（6〜8枠）】の先行・好位差しに加点。1枠差しを減点。
+  - 全般減点: 単調な逃げ馬、または後方一辺倒。
+- **京都（下り坂・平坦直線）**:
+  - 芝: 3〜4角下り坂で勢いに乗れる持続ラップ型に加点。
+  - ダート: 内枠（1〜4枠）先行馬に加点。大外枠の差し馬を減点。
+- **福島・小回り**:
+  - 芝ダ共通: 4角4番手以内で立ち回れる内〜中枠（1〜5枠）先行馬に加点。
+
+## ② 調教ラップ評価
+Pythonの「調教分析」の物理数値のみで加減算：
+- `🔥【極限加速】` タグあり: +0.10 〜 +0.12
+- 加速 (`差: -0.2s 〜 -0.5s`): +0.04 〜 +0.07
+- 維持 (`差: -0.1s 〜 +0.3s`): ±0.00
+- 減速 (`差: +0.4s以上`): -0.06 〜 -0.10（※減速馬はトータル必ず 1.00 以下に抑えること）
+
+## ③ 前走内容・展開バイアス評価
+復元済みの通過順・客観データから加減算：
+- 展開不利（例: 大外回し・出遅れから上がり最速）で今回巻き返し必至: +0.08 〜 +0.12
+- `⚠️【休養明け/初出走】`: -0.03 〜 -0.05
+
+## ④ 斤量差分評価
+- `【減量恩恵】`（前走比 -2.0kg以上）または最軽量: +0.05 〜 +0.08
+- 標準重量、別定・昇級増: ±0.00（減点厳禁）
+- `【59kg以上の酷量】` または前走から急激な増(+3.0kg以上): -0.06 〜 -0.10
+
+# 厳格な制約（遵守必須）
+1. 短評には必ず「基準1.00 +東京ダ外枠0.10 +調教加速0.05 = 1.15」のように内訳を記載せよ。
+2. 上位人気馬を無闇に0.80以下にして消さない。明確な減速がなければ 0.95〜1.10 で中立に保て。
 """
 
 shinba_addon = """
 # 【特注モード：新馬戦（過去走なし）】
 - Python勝率は完全に無視し、調教ラップの物理時計・加速度と血統コース適性・当日の馬場状態のみから、各馬の絶対好走評価値（0.50〜1.60）を単独鑑定せよ。
-- 終いの加速が鋭く血統・馬場適性が合致する馬に1.40〜1.60を与え、仕上がり途上や減速調教の馬は0.50〜0.85として明確に差をつけよ。
 """
 
 age2_addon = """
-# 【特注モード：2歳戦（未勝利・1勝クラス）— 成長・一変重視】
-2歳戦は純正◎がシステムでロックされる。2番手以降の相手馬（◯▲△☆）の序列を以下の基準で精密に鑑定せよ：
-- 1.25 〜 1.35（大幅プラス補正）:
-  確定タグ（「🔥【極限加速】」「🔥【着順詐欺判定】」「【減量恩恵】」）を持ち、前走から調教ラップの加速度が大きく良化している成長馬。
-- 1.08 〜 1.20（標準プラス補正）:
-  調教が「加速」または「維持」で順調、かつコース・馬場適性に合致する馬（※確定タグなしの上限は1.20まで）。
-- 0.95 〜 1.05（中立）: 平均的な内容の馬。
-- 0.70 〜 0.90（マイナス補正）: 調教「減速」、または馬場・コース適性が低い馬。
+# 【特注モード：2歳戦（未勝利・1勝クラス）— 成長重視】
+- コースバイアス（①）を ±0.06〜0.08 と控えめにし、②調教ラップでの「🔥極限加速」や良化の加点幅を +0.15 まで引き上げて成長度を高く評価せよ。
 """
 
 old_horse_addon = """
-# 【特注モード：3歳以上（古馬戦・条件戦・特別・重賞）— 相手選別 & 厳選ヒモ穴1頭】
-古馬戦は純正◎がシステムでロックされる。あなたの任務は「2〜3着の相手（◯▲△☆）」の序列調整と、「単勝10〜30倍台の中穴帯で激走するヒモ穴（注）1頭だけの厳選」である：
-- 1.30 〜 1.35（特注・厳選ヒモ穴候補 / 1レース最大1頭まで）:
-  調教分析に「🔥【極限加速】」または「🔥【着順詐欺判定】」を持ち、さらに「条件好転・減量恩恵・コース血統適性」が噛み合った伏兵馬にのみ付与せよ。該当馬がいなければ無理に1.30以上をつけなくてよい。
-- 1.20 〜 1.28（大幅プラス補正）:
-  確定タグ（「🔥【極限加速】」「🔥【着順詐欺判定】」「【減量恩恵】」）を持ち、上がり3Fの切れ味や条件好転が顕著な馬。
-- 1.08 〜 1.20（標準プラス補正）:
-  調教が「加速」または「維持」で順調、かつ当日の馬場状態・コース形態・脚質バイアスに合致している馬（※確定タグなしの上限は1.20まで）。
-- 0.95 〜 1.05（中立）: Pythonのベース勝率通りに評価すべき平均的な馬。出走馬の約半数はここに収めよ。
-- 0.75 〜 0.92（マイナス補正）:
-  1. 調教分析で「減速」と判定されている（状態落ち・仕上げ途上）。
-  2. 当日の馬場状態やコース形態に対して血統・脚質の適性が低い。
-  3. 展開・トラックバイアスに逆行する極端な脚質。
-- 0.65 〜 0.74（大幅マイナス補正）:
-  調教で明確な大失速（差:+0.6s以上の減速）、または59.0kg以上の酷量・急激な重量増（+3.0kg以上）の馬。
+# 【特注モード：3歳以上（古馬戦・条件戦・特別・重賞）— ヒモ穴発掘】
+- 上記計算式に忠実に従い、①コース適性と②調教・③前走内容が合致する中穴を◯▲△へ押し上げよ。半数の馬は 0.95〜1.05 に収めメリハリをつけよ。
 """
 
 # ==========================================
@@ -143,116 +152,88 @@ def parse_training_lap_stats(t_str):
         return "調教データなし"
     
     s = str(t_str).strip()
-    m_floats = [float(x) for x in re.findall(r'\d+\.?\d*', s)]
-    if not m_floats:
+    paren_vals = [float(x) for x in re.findall(r'\((\d+\.?\d*)\)', s)]
+    outside_vals = [float(x) for x in re.findall(r'(?<!\()\b\d+\.?\d*\b(?!\))', s)]
+    if not outside_vals:
         return "調教データなし"
     
-    total_time = m_floats[0]
-    final_1f = m_floats[-1]
+    total_time = outside_vals[0]
+    final_1f = paren_vals[-1] if paren_vals else outside_vals[-1]
     
-    is_hanro = total_time < 70.0
+    # 坂路/ウッド判定
+    has_2f_split = any(21.0 <= v <= 32.0 for v in paren_vals)
+    is_hanro = not (has_2f_split or total_time >= 75.0)
     course_type = "坂路" if is_hanro else "ウッド/CW"
     
-    two_f_total = None
-    for v in reversed(m_floats[:-1]):
-        if 21.0 <= v <= 30.0:
-            two_f_total = v
-            break
+    penultimate_1f = None
+    if is_hanro:
+        if len(paren_vals) >= 2 and paren_vals[-2] < 20.0:
+            penultimate_1f = round(paren_vals[-2], 1)
+        elif len(outside_vals) >= 3 and 21.0 <= outside_vals[-2] <= 32.0:
+            penultimate_1f = round(outside_vals[-2] - final_1f, 1)
+    else:
+        two_f_list = [v for v in paren_vals[:-1] if 21.0 <= v <= 32.0]
+        if two_f_list:
+            penultimate_1f = round(two_f_list[-1] - final_1f, 1)
             
-    if two_f_total and two_f_total > final_1f:
-        penultimate_1f = round(two_f_total - final_1f, 1)
+    if penultimate_1f is not None and penultimate_1f > 0:
         diff = round(final_1f - penultimate_1f, 1)
         
+        # 極限加速判定
         is_gear_change = False
         if is_hanro:
-            if final_1f <= 12.1 and diff <= -0.5:
+            if total_time <= 55.0 and final_1f <= 12.4 and diff <= -0.5:
                 is_gear_change = True
         else:
-            if (final_1f <= 11.5 and diff <= -0.5) or (final_1f <= 11.9 and diff <= -1.8):
+            has_load = (total_time >= 75.0 and total_time <= 85.5) or (60.0 <= total_time <= 69.5) or (total_time <= 54.5)
+            if has_load and ((final_1f <= 11.5 and diff <= -0.6) or (final_1f <= 11.8 and diff <= -1.8)):
                 is_gear_change = True
             
         gear_tag = " 🔥【極限加速】" if is_gear_change else ""
         status = f"加速({diff:+.1f}s)" if diff <= -0.2 else (f"維持({diff:+.1f}s)" if diff <= 0.3 else f"減速({diff:+.1f}s)")
         
-        return f"[{course_type}] 終い:{final_1f:.1f}s (前F:{penultimate_1f:.1f}s, 差:{diff:+.1f}s, {status}){gear_tag}"
+        return f"[{course_type}] 全体:{total_time:.1f}s 終い:{final_1f:.1f}s (前F:{penultimate_1f:.1f}s, 差:{diff:+.1f}s, {status}){gear_tag}"
     else:
-        return f"[{course_type}] 終い:{final_1f:.1f}s"
+        return f"[{course_type}] 全体:{total_time:.1f}s 終い:{final_1f:.1f}s"
 
-def parse_past_race_stats(order_str, passage_str, agari_str, agari_rank=None, past_tousuu=None, interval_str="", is_shinba=False, surface="芝"):
+def parse_past_race_stats(order_str, passage_str, agari_str, past_tousuu=None, interval_str="", is_shinba=False):
     if is_shinba or pd.isna(order_str) or str(order_str).strip() in ['-', 'nan', 'NaN', '']:
         return "前走データなし ⚠️【休養明け/初出走】"
 
+    # Excel日付化け復元
     pass_clean = str(passage_str).strip()
-    corner_last = None
-    if pass_clean and pass_clean not in ['-', 'nan', 'NaN', '']:
-        corners = re.findall(r'\d+', pass_clean)
-        if corners:
-            corner_last = int(corners[-1])
+    if re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$', pass_clean):
+        dt = pd.to_datetime(pass_clean, errors='coerce')
+        if pd.notna(dt):
+            m, d, h, mn, s = dt.month, dt.day, dt.hour, dt.minute, dt.second
+            pass_clean = "-".join([str(x) for x in [m, d, h, mn, s] if x > 0])
 
     try:
-        rank_val = int(float(str(agari_rank)))
-        rank_text = f" (上がり{rank_val}位)"
-    except (ValueError, TypeError):
-        rank_val = None
-        rank_text = ""
-        
-    try:
-        tousuu_val = int(float(str(past_tousuu)))
-        tousuu_text = f"{tousuu_val}頭立て / "
-    except (ValueError, TypeError):
-        tousuu_val = 16
-        tousuu_text = ""
+        t_val = int(float(str(past_tousuu)))
+        t_text = f"{t_val}頭立て / "
+    except:
+        t_text = ""
 
-    tag = ""
-    is_rear = (corner_last is not None) and (corner_last >= 10 or corner_last >= tousuu_val * 0.7)
-    is_top_agari = (rank_val is not None) and (1 <= rank_val <= 3)
-    is_front = (corner_last is not None) and (corner_last <= 3)
-    is_slow_agari = (rank_val is not None) and (rank_val >= 7)
-
-    if is_rear and is_top_agari:
-        tag = f" 🔥【着順詐欺判定：後方追込×上がり上位】"
-    elif is_front and is_slow_agari:
-        tag = f" ⚠️【前残り警戒：前受先行×上がり平凡】"
-
-    interval_info = f"[{interval_str}] " if interval_str and str(interval_str) not in ['nan', 'NaN', ''] else ""
-    return f"{interval_info}着順:{order_str} ({tousuu_text}通過:{passage_str} / 上がり3F:{agari_str}{rank_text}){tag}"
+    i_info = f"[{interval_str}] " if interval_str and str(interval_str) not in ['nan', 'NaN', ''] else ""
+    return f"{i_info}着順:{order_str} ({t_text}通過:{pass_clean} / 上がり3F:{agari_str})"
 
 def format_weight_analysis(kinryo_val, min_w, max_w, avg_w, has_weight_gap, past1_w=None, past2_w=None, order_str=""):
     tags = []
     is_good_prev = str(order_str).strip() in ['1着', '2着']
     try:
-        if past1_w and str(past1_w).strip() not in ["", "nan", "NaN"]:
+        if pd.notna(past1_w) and str(past1_w).strip() not in ["", "nan"]:
             diff_p1 = round(kinryo_val - float(past1_w), 1)
             if diff_p1 <= -2.0:
                 tags.append(f"【前走比 {diff_p1:+.1f}kg: 減量恩恵】")
             elif diff_p1 >= 3.0 and not is_good_prev:
-                tags.append(f"【前走比 {diff_p1:+.1f}kg: 急な重量増に注意】")
-            elif diff_p1 >= 3.0 and is_good_prev:
-                tags.append(f"[前走比 {diff_p1:+.1f}kg: 好走による別定増]")
-            else:
-                tags.append(f"[前走比 {diff_p1:+.1f}kg]")
-    except Exception:
-        pass
+                tags.append(f"【急激な重量増】")
+    except: pass
 
-    try:
-        if past2_w and str(past2_w).strip() not in ["", "nan", "NaN"]:
-            diff_p2 = round(kinryo_val - float(past2_w), 1)
-            if diff_p2 == 0 and "前走比" in "".join(tags) and ("+" in "".join(tags)):
-                tags.append("【好走時(前々走)の斤量に戻る】")
-    except Exception:
-        pass
-
-    if not has_weight_gap:
-        tags.append("(全頭同斤量)")
-    else:
-        diff_from_max = round(kinryo_val - max_w, 1)
-        diff_from_avg = round(kinryo_val - avg_w, 1)
+    if has_weight_gap:
         if kinryo_val >= 59.0:
-            tags.append(f"【59kg以上のトップハンデ: 平均比 {diff_from_avg:+.1f}kg】")
+            tags.append(f"【59kg以上の酷量】")
         elif kinryo_val == min_w and (max_w - min_w) >= 3.0:
-            tags.append(f"【ハンデ戦の軽量馬: トップ比 {diff_from_max:+.1f}kg】")
-        else:
-            tags.append(f"(平均比 {diff_from_avg:+.1f}kg)")
+            tags.append(f"【ハンデ最軽量】")
             
     return f"斤量:{kinryo_val:.1f}kg " + " ".join(tags)
 
@@ -273,8 +254,7 @@ def get_badge_class(mark):
 
 def normalize_kyakushitsu(k_str):
     k = str(k_str).strip()
-    if pd.isna(k_str) or k in ['nan', 'NaN', 'None', '', '-']:
-        return "不明"
+    if pd.isna(k_str) or k in ['nan', 'NaN', 'None', '', '-']: return "不明"
     if "大" in k or "逃" in k: return "逃げ"
     if "先" in k: return "先行"
     if "差" in k: return "差し"
@@ -291,26 +271,18 @@ def load_future_data():
         df_f['r_num'] = pd.to_numeric(df_f['race_id'].str[-2:], errors='coerce').fillna(1).astype(int)
         df_f['day_label'] = df_f['date'].astype(str).str.strip() if 'date' in df_f.columns else "当日"
         df_f['馬名_clean'] = df_f['馬名'].astype(str).apply(clean_name)
-        
-        if '推測脚質' in df_f.columns:
-            df_f['推測脚質'] = df_f['推測脚質'].apply(normalize_kyakushitsu)
-        else:
-            df_f['推測脚質'] = "不明"
-
+        df_f['推測脚質'] = df_f['推測脚質'].apply(normalize_kyakushitsu) if '推測脚質' in df_f.columns else "不明"
         for i, row in df_f.iterrows():
             if pd.isna(row['馬番']) or str(row['馬番']).strip() in ["", "nan", "NaN"]:
                 df_f.at[i, '馬番'] = str(90 + i)
-        
         return df_f
     return pd.DataFrame()
 
 @st.cache_data
 def load_cache():
     if os.path.exists(CACHE_FILE):
-        try:
-            return joblib.load(CACHE_FILE)
-        except Exception:
-            return {}
+        try: return joblib.load(CACHE_FILE)
+        except Exception: return {}
     return {}
 
 df_future = load_future_data()
@@ -336,11 +308,8 @@ def render_race_predictions(race_id_target):
     horse_preds = predictions.get('horses', {})
     df['win_prob'] = df['馬名_clean'].map(lambda x: horse_preds.get(x, {}).get('win_prob', 0.1))
     df = df.sort_values(by=['win_prob'], ascending=False).reset_index(drop=True)
-    
-    min_p, max_p = df['win_prob'].min(), df['win_prob'].max()
-    df['ai_score'] = (50 + (df['win_prob'] - min_p) / (max_p - min_p) * 100).round().astype(int) if max_p > min_p else 100
 
-    mark_list = ['◎', '◯', '▲', '△', '☆', '☆']
+    mark_list = ['◎', '◯', '▲', '△', '☆']
     df['初期印'] = [mark_list[i] if i < len(mark_list) else '消' for i in range(len(df))]
 
     pat = predictions.get('pattern', '③ 混戦気配')
@@ -499,11 +468,11 @@ if st.session_state.get('selected_race_id'):
         active_system_instruction = base_system_instruction + "\n" + shinba_addon
         mode_label = "新馬戦モード"
     elif is_age2:
-        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (純正◎単勝・単複勝負)</span>"
+        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (少点数・厚張り推奨)</span>"
         active_system_instruction = base_system_instruction + "\n" + age2_addon
         mode_label = "2歳戦モード"
     else:
-        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (純正◎ロック＋相手選別)</span>"
+        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (少点数・厚張り推奨)</span>"
         active_system_instruction = base_system_instruction + "\n" + old_horse_addon
         mode_label = "3歳以上・古馬戦モード"
 
@@ -557,7 +526,7 @@ if st.session_state.get('selected_race_id'):
                     order_str=r.get('前走着順', '-'),
                     passage_str=r.get('前走通過順', '-'),
                     agari_str=r.get('前走上がり3F', '-'),
-                    agari_rank=r.get('前走上がり順位', None),
+                    agari_rank=None,
                     past_tousuu=r.get('前走頭数', None),
                     interval_str=r.get('間隔', ''),
                     is_shinba=is_shinba,
@@ -631,53 +600,52 @@ if st.session_state.get('selected_race_id'):
                             
                             if not is_shinba:
                                 # 通常レースの倍率レンジ制限（0.65 〜 1.35）
-                                if mult < 0.65:
-                                    mult = 0.65
-                                if not has_special_flag and mult > 1.20:
-                                    mult = 1.20
-                                elif has_special_flag and mult > 1.35:
-                                    mult = 1.35
+                                if mult < 0.65: mult = 0.65
+                                if not has_special_flag and mult > 1.20: mult = 1.20
+                                elif has_special_flag and mult > 1.35: mult = 1.35
                             if is_gensoku and mult > 1.00:
                                 mult = 1.00
                                 
                             clipped_coeffs.append(mult)
                         merged['補正係数'] = clipped_coeffs
 
+                        is_danger = False
                         if is_shinba:
                             merged['raw_final'] = merged['補正係数']
                             merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
                             merged = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
                         else:
-                            # 🔒 【最重要】Python純正◎（初期印 == '◎'）を絶対固定！2位以下のみソート
+                            # 🔒 【◎準固定ロジック】係数0.88以下ならロック解除
+                            python_1st = merged[merged['初期印'] == '◎'].iloc[0]
+                            is_danger = float(python_1st['補正係数']) <= 0.88
+                            
                             merged['raw_final'] = merged['win_prob'] * merged['補正係数']
                             merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
                             
-                            honmei_df = merged[merged['初期印'] == '◎'].copy()
-                            others_df = merged[merged['初期印'] != '◎'].sort_values(by='final_prob', ascending=False).copy()
-                            merged = pd.concat([honmei_df, others_df], ignore_index=True)
+                            if is_danger:
+                                merged = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
+                            else:
+                                honmei_df = merged[merged['初期印'] == '◎'].copy()
+                                others_df = merged[merged['初期印'] != '◎'].sort_values(by='final_prob', ascending=False).copy()
+                                merged = pd.concat([honmei_df, others_df], ignore_index=True)
                         
-                        # 🎯 最終印の決定（◎固定 ＋ 相手◯▲△☆ ＋ 圏外極限加速・注最大1頭）
+                        # 🎯 最終印の決定
                         marks = ['◎', '◯', '▲', '△', '☆']
                         final_marks = ['消'] * len(merged)
 
                         for idx in range(min(len(marks), len(merged))):
                             final_marks[idx] = marks[idx]
 
-                        # 古馬戦のみ：6番手以降から確定タグ付きの特注ヒモ穴「注」を最大1頭ピックアップ
+                        # 6番手以降から確定タグ付きの特注ヒモ穴「注」を最大1頭ピックアップ
                         if not is_shinba and not is_age2:
                             chuu_candidates = []
                             for idx in range(len(marks), len(merged)):
                                 row_m = merged.iloc[idx]
                                 mult = float(row_m.get('補正係数', 1.0))
                                 c_tag = str(row_m.get('chokyo_summary', ''))
-                                
-                                if ("極限加速" in c_tag) and (mult >= 1.25):
-                                    t_str = str(row_m.get('調教タイム', ''))
-                                    floats = [float(x) for x in re.findall(r'\d+\.?\d*', t_str)]
-                                    final_1f = floats[-1] if floats else 99.0
-                                    chuu_candidates.append((idx, mult, final_1f))
-
-                            chuu_candidates.sort(key=lambda x: (-x[1], x[2]))
+                                if ("極限加速" in c_tag) and (mult >= 1.20):
+                                    chuu_candidates.append((idx, mult))
+                            chuu_candidates.sort(key=lambda x: -x[1])
                             if chuu_candidates:
                                 final_marks[chuu_candidates[0][0]] = '注'
 
@@ -691,15 +659,13 @@ if st.session_state.get('selected_race_id'):
                         """, unsafe_allow_html=True)
                         
                         # ==========================================
-                        # 🎟 最終買い目判定（クラス別・完全二刀流）
+                        # 🎟 最終買い目判定（1000円パッケージ推奨）
                         # ==========================================
                         h_o = merged.iloc[0]
-                        h_m = merged.iloc[1]
-                        
                         o_m_str = str(h_o.get('馬番', ''))
                         o_umaban = f"{int(float(o_m_str)):02d}" if o_m_str and not o_m_str.startswith('90') else "-"
-                        o_ninki = int(float(h_o['人気'])) if pd.notna(h_o.get('人気')) else 99
-                        o_odds = float(h_o['オッズ']) if pd.notna(h_o.get('オッズ')) else 0.0
+                        
+                        lock_status = "⚠️【危険検知・ロック解除】◎2番手譲渡" if (not is_shinba and is_danger) else "🔒【強軸◎固定】"
 
                         chuu_horses = merged[merged['最終印'] == '注']
                         chuu_html = ""
@@ -709,19 +675,14 @@ if st.session_state.get('selected_race_id'):
                             umaban = f"{int(float(m_str)):02d}" if m_str and not m_str.startswith('90') else "-"
                             chuu_html = f"""
                             <div style='margin-top: 12px; padding: 10px 14px; background-color: #fff9e6; border-left: 4px solid #f39c12; border-radius: 4px;'>
-                                <div style='font-weight: bold; color: #d35400; font-size: 15px;'>🔥【厳選ヒモ穴（注）1頭追加：合計10点（1,000円）】</div>
+                                <div style='font-weight: bold; color: #d35400; font-size: 15px;'>🔥【厳選ヒモ穴（注）警戒】※買い目には含めず参考表示のみ</div>
                                 <div style='font-size: 14px; color: #444; margin-top: 4px; line-height: 1.6;'>
                                     <b>🥇【馬番{umaban} {ch['馬名']}】</b>(倍率 ×{ch['補正係数']:.2f}) : {ch.get('短評', '-')}
                                 </div>
                             </div>"""
-                            aite_label = "◯, ▲, △, ☆, 注"
-                            ticket_count_label = "計10点（1,000円）"
-                        else:
-                            aite_label = "◯, ▲, △, ☆"
-                            ticket_count_label = "計6点（600円）"
 
                         st.markdown("<div class='sense-card'>", unsafe_allow_html=True)
-                        st.markdown("<div class='sense-title'>🎟 クラス別・確定推奨買い目</div>", unsafe_allow_html=True)
+                        st.markdown("<div class='sense-title'>🎟 少点数・厚張り推奨買い目（1レース 1,000円配分）</div>", unsafe_allow_html=True)
                         
                         if is_shinba:
                             st.markdown("""
@@ -729,33 +690,24 @@ if st.session_state.get('selected_race_id'):
                                 ⚠️ 新馬戦は過去走データがないため【原則見送り（ケン）推奨】です。
                             </div>
                             """, unsafe_allow_html=True)
-                        elif is_age2:
-                            if o_ninki <= 3 and o_odds < 4.0:
-                                bet_advice = f"<b>単勝 1,000円 1点勝負</b>（上位人気のため複勝トリガミ回避）"
-                            else:
-                                bet_advice = f"<b>単勝 300円 ＋ 複勝 700円（計1,000円）</b>（4番人気以下・中穴ゾーンのため複勝保険つき）"
+                        else:
                             st.markdown(f"""
                             <div style='font-size: 16px; color: #2c3e50; line-height: 1.7;'>
-                                🌱 <b>【2歳戦ルール：純正◎ 単勝・単複勝負】</b><br>
-                                ➔ 軸馬（🔒純正◎）：<b>{o_umaban}番 {h_o['馬名']}</b>（現在 {o_ninki}人気 / {o_odds:.1f}倍）<br>
-                                ➔ 推奨配分：{bet_advice}
+                                🎯 <b>馬連（2点 × 200円 ＝ 400円）</b><br>
+                                ➔ <b>◎{o_umaban} － ◯, ▲</b><br><br>
+                                🎯 <b>三連複 2頭軸（3点 × 200円 ＝ 600円）</b><br>
+                                ➔ <b>◎{o_umaban} － ◯ － ▲, △, ☆</b><br>
                             </div>
-                            """, unsafe_allow_html=True)
-                        else:
-                            tanfuku_note = ""
-                            if o_ninki >= 4 or o_odds >= 4.0:
-                                tanfuku_note = f"<li style='margin-top: 8px;'><span class='strategy-badge-wet'>💰【穴◎ボーナス】</span> 純正◎が4番人気以下（{o_ninki}人気 / {o_odds:.1f}倍）のため、押さえで <b>◎ {o_umaban}番 {h_o['馬名']} の単勝300円＋複勝700円</b> も有効</li>"
-                            st.markdown(f"""
-                            <ul style='margin-top: 8px; margin-bottom: 10px; font-size: 15px; color: #333; line-height: 1.7;'>
-                                <li><span class='strategy-badge-good'>🔥【古馬戦メイン】</span> <b>三連複 ◎1頭軸流し（🔒軸：{o_umaban}番 {h_o['馬名']}）</b> ➔ 相手: <b>{aite_label}</b> ({ticket_count_label})</li>
-                                {tanfuku_note}
-                            </ul>
+                            <div style='font-size: 14px; color: #7f8c8d; margin-top: 8px;'>
+                                ※合計 5点 / 1,000円。◎か◯の片方が飛んでも、もう片方が連対すれば馬連で回収できる「ダブルヒット構造」です。<br>
+                                ※軸状態: {lock_status}
+                            </div>
                             {chuu_html}
                             """, unsafe_allow_html=True)
 
                         st.markdown("</div>", unsafe_allow_html=True)
                         
-                        section2_header = "🔥 2. Gemini単独評価結果（調教ラップ×血統適性ソート）" if is_shinba else f"🔥 2. 数学融合結果（🔒純正◎ロック × 相手Gemini選別 / {mode_label}）"
+                        section2_header = "🔥 2. Gemini単独評価結果（調教ラップ×血統適性ソート）" if is_shinba else f"🔥 2. 数学融合結果（{lock_status} × 相手Gemini選別 / {mode_label}）"
                         st.markdown(f"<div class='section-header'>{section2_header}</div>", unsafe_allow_html=True)
                         st.markdown(generate_fusion_multiplied_table(merged, is_shinba=is_shinba), unsafe_allow_html=True)
                 
