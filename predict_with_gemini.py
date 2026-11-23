@@ -1,3 +1,4 @@
+
 import os
 import re
 import json
@@ -131,7 +132,8 @@ Pythonの「調教分析」の物理数値のみで加減算：
 
 shinba_addon = """
 # 【特注モード：新馬戦（過去走なし）】
-- Python勝率は完全に無視し、調教ラップの物理時計・加速度と血統コース適性・当日の馬場状態のみから、各馬の絶対好走評価値（0.50〜1.60）を単独鑑定せよ。
+- Python勝率は完全に無視し、調教ラップの絶対時計と血統コース適性のみから、各馬の絶対好走評価値（0.50〜1.60）を単独鑑定せよ。
+- 新馬戦においては、見習い騎手（減量恩恵）は勝負気配薄とみなし加点しないこと。
 """
 
 age2_addon = """
@@ -160,12 +162,13 @@ def parse_training_lap_stats(t_str):
     total_time = outside_vals[0]
     final_1f = paren_vals[-1] if paren_vals else outside_vals[-1]
     
-    # 坂路/ウッド判定
     has_2f_split = any(21.0 <= v <= 32.0 for v in paren_vals)
     is_hanro = not (has_2f_split or total_time >= 75.0)
     course_type = "坂路" if is_hanro else "ウッド/CW"
     
     penultimate_1f = None
+    last_3f = 99.9
+    
     if is_hanro:
         if len(paren_vals) >= 2 and paren_vals[-2] < 20.0:
             penultimate_1f = round(paren_vals[-2], 1)
@@ -175,24 +178,52 @@ def parse_training_lap_stats(t_str):
         two_f_list = [v for v in paren_vals[:-1] if 21.0 <= v <= 32.0]
         if two_f_list:
             penultimate_1f = round(two_f_list[-1] - final_1f, 1)
+        
+        # ウッドのラスト3F（37.0〜39.0秒台）を取得
+        three_f_list = [v for v in outside_vals if 33.0 <= v <= 43.0]
+        if three_f_list:
+            last_3f = three_f_list[-1]
             
     if penultimate_1f is not None and penultimate_1f > 0:
         diff = round(final_1f - penultimate_1f, 1)
         
-        # 極限加速判定
-        is_gear_change = False
-        if is_hanro:
-            if total_time <= 55.0 and final_1f <= 12.4 and diff <= -0.5:
-                is_gear_change = True
-        else:
-            has_load = (total_time >= 75.0 and total_time <= 85.5) or (60.0 <= total_time <= 69.5) or (total_time <= 54.5)
-            if has_load and ((final_1f <= 11.5 and diff <= -0.6) or (final_1f <= 11.8 and diff <= -1.8)):
-                is_gear_change = True
-            
-        gear_tag = " 🔥【極限加速】" if is_gear_change else ""
-        status = f"加速({diff:+.1f}s)" if diff <= -0.2 else (f"維持({diff:+.1f}s)" if diff <= 0.3 else f"減速({diff:+.1f}s)")
+        is_extreme = False
+        is_good_accel = False
         
-        return f"[{course_type}] 全体:{total_time:.1f}s 終い:{final_1f:.1f}s (前F:{penultimate_1f:.1f}s, 差:{diff:+.1f}s, {status}){gear_tag}"
+        if is_hanro:
+            # 坂路の絶対時計基準
+            if total_time <= 53.0 and final_1f <= 12.1 and diff <= -0.3:
+                is_extreme = True
+            elif total_time <= 54.2 and final_1f <= 12.4 and diff <= -0.2:
+                is_good_accel = True
+        else:
+            # ウッド/CWの絶対時計基準
+            if last_3f <= 37.2 and final_1f <= 11.5 and diff <= -0.5:
+                is_extreme = True
+            elif last_3f <= 38.0 and final_1f <= 11.8 and diff <= -0.2:
+                is_good_accel = True
+            
+        # 減速判定
+        is_decel = (final_1f >= 12.5) or (diff >= 0.4)
+        
+        if is_extreme:
+            gear_tag = " 🔥【極限加速】"
+            status = f"極限加速({diff:+.1f}s)"
+        elif is_good_accel:
+            gear_tag = ""
+            status = f"加速({diff:+.1f}s)"
+        elif is_decel:
+            gear_tag = ""
+            status = f"減速({diff:+.1f}s)"
+        else:
+            gear_tag = ""
+            status = f"維持({diff:+.1f}s)"
+        
+        if is_hanro:
+            return f"[{course_type}] 全体:{total_time:.1f}s 終い:{final_1f:.1f}s (差:{diff:+.1f}s, {status}){gear_tag}"
+        else:
+            three_f_str = f"3F:{last_3f:.1f}s " if last_3f < 99.0 else ""
+            return f"[{course_type}] {three_f_str}終い:{final_1f:.1f}s (差:{diff:+.1f}s, {status}){gear_tag}"
     else:
         return f"[{course_type}] 全体:{total_time:.1f}s 終い:{final_1f:.1f}s"
 
@@ -200,7 +231,6 @@ def parse_past_race_stats(order_str, passage_str, agari_str, past_tousuu=None, i
     if is_shinba or pd.isna(order_str) or str(order_str).strip() in ['-', 'nan', 'NaN', '']:
         return "前走データなし ⚠️【休養明け/初出走】"
 
-    # Excel日付化け復元
     pass_clean = str(passage_str).strip()
     if re.match(r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$', pass_clean):
         dt = pd.to_datetime(pass_clean, errors='coerce')
@@ -217,13 +247,14 @@ def parse_past_race_stats(order_str, passage_str, agari_str, past_tousuu=None, i
     i_info = f"[{interval_str}] " if interval_str and str(interval_str) not in ['nan', 'NaN', ''] else ""
     return f"{i_info}着順:{order_str} ({t_text}通過:{pass_clean} / 上がり3F:{agari_str})"
 
-def format_weight_analysis(kinryo_val, min_w, max_w, avg_w, has_weight_gap, past1_w=None, past2_w=None, order_str=""):
+def format_weight_analysis(kinryo_val, min_w, max_w, avg_w, has_weight_gap, past1_w=None, past2_w=None, order_str="", is_shinba=False):
     tags = []
     is_good_prev = str(order_str).strip() in ['1着', '2着']
+    
     try:
         if pd.notna(past1_w) and str(past1_w).strip() not in ["", "nan"]:
             diff_p1 = round(kinryo_val - float(past1_w), 1)
-            if diff_p1 <= -2.0:
+            if not is_shinba and diff_p1 <= -2.0:
                 tags.append(f"【前走比 {diff_p1:+.1f}kg: 減量恩恵】")
             elif diff_p1 >= 3.0 and not is_good_prev:
                 tags.append(f"【急激な重量増】")
@@ -233,7 +264,10 @@ def format_weight_analysis(kinryo_val, min_w, max_w, avg_w, has_weight_gap, past
         if kinryo_val >= 59.0:
             tags.append(f"【59kg以上の酷量】")
         elif kinryo_val == min_w and (max_w - min_w) >= 3.0:
-            tags.append(f"【ハンデ最軽量】")
+            if not is_shinba:
+                tags.append(f"【ハンデ最軽量】")
+            else:
+                tags.append(f"【見習い騎手・勝負気配薄】")
             
     return f"斤量:{kinryo_val:.1f}kg " + " ".join(tags)
 
@@ -505,7 +539,7 @@ if st.session_state.get('selected_race_id'):
 
             res_df['chokyo_summary'] = res_df['調教タイム'].apply(parse_training_lap_stats)
             res_df['weight_info'] = [
-                format_weight_analysis(float(r.get('斤量', 55.0)), min_w, max_w, avg_w, has_weight_gap, r.get('前走斤量'), r.get('前々走斤量'), r.get('前走着順', ''))
+                format_weight_analysis(float(r.get('斤量', 55.0)), min_w, max_w, avg_w, has_weight_gap, r.get('前走斤量'), r.get('前々走斤量'), r.get('前走着順', ''), is_shinba=is_shinba)
                 for _, r in res_df.iterrows()
             ]
 
@@ -575,7 +609,7 @@ if st.session_state.get('selected_race_id'):
                         merged['補正係数'] = merged['補正係数'].fillna(1.0)
                         merged['短評'] = merged['短評'].fillna('データ保留')
                         
-                        # 🛡️ Pythonバックエンド防衛的プログラミング（倍率レンジ 0.65 〜 1.35 厳守）
+                        # 🛡️ Pythonバックエンド防衛的プログラミング
                         clipped_coeffs = []
                         for _, r in merged.iterrows():
                             mult = float(r.get('補正係数', 1.0))
@@ -583,17 +617,9 @@ if st.session_state.get('selected_race_id'):
                             p_tag = str(r.get('前走着順', ''))
                             w_tag = str(r.get('weight_info', ''))
                             
-                            kinryo_f = float(r.get('斤量', 55.0))
-                            p1_w = r.get('前走斤量')
-                            is_num_weight_bonus = False
-                            if pd.notna(p1_w) and str(p1_w).strip() not in ['', 'nan', 'NaN']:
-                                try:
-                                    if round(kinryo_f - float(p1_w), 1) <= -2.0:
-                                        is_num_weight_bonus = True
-                                except Exception:
-                                    pass
+                            is_num_weight_bonus = "減量恩恵" in w_tag
 
-                            has_special_flag = ("極限加速" in c_tag) or ("減量恩恵" in w_tag) or is_num_weight_bonus
+                            has_special_flag = ("極限加速" in c_tag) or is_num_weight_bonus
                             is_gensoku = "減速" in c_tag
                             
                             if not is_shinba:
