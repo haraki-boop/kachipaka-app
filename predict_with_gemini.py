@@ -526,11 +526,9 @@ if st.session_state.get('selected_race_id'):
                     order_str=r.get('前走着順', '-'),
                     passage_str=r.get('前走通過順', '-'),
                     agari_str=r.get('前走上がり3F', '-'),
-                    agari_rank=None,
                     past_tousuu=r.get('前走頭数', None),
                     interval_str=r.get('間隔', ''),
-                    is_shinba=is_shinba,
-                    surface=surface_info
+                    is_shinba=is_shinba
                 )
                 
                 lock_note = "【システム固定本命◎】" if (not is_shinba and r.get('初期印') == '◎') else ""
