@@ -14,7 +14,7 @@ from typing import List
 # ==========================================
 # 🎨 アプリの基本設定 & スタイル定義
 # ==========================================
-st.set_page_config(page_title="AI予想 勝ちぱかくん (◎固定ゼロ・上位4頭馬連BOX版)", page_icon="logo.png", layout="wide")
+st.set_page_config(page_title="AI予想 勝ちぱかくん (◎Python本命 × ◯Gemini本命 W軸版)", page_icon="logo.png", layout="wide")
 
 st.markdown("""
 <style>
@@ -28,7 +28,7 @@ st.markdown("""
     .badge-mark { color: #fff; padding: 5px 10px; border-radius: 6px; font-weight: bold; display: inline-block; min-width: 50px; font-size: 15px; }
     .badge-honmei { background: #e74c3c; } .badge-taikou { background: #3498db; }
     .badge-tana { background: #2ecc71; } .badge-renka { background: #f39c12; }
-    .badge-ana { background: #9b59b6; } .badge-chuu { background: #e67e22; } .badge-keshi { background: #e0e0e0; color: #7f8c8d; }
+    .badge-chuu { background: #e67e22; } .badge-keshi { background: #e0e0e0; color: #7f8c8d; }
     
     .multiplier-up { color: #e74c3c; font-weight: bold; }
     .multiplier-down { color: #3498db; font-weight: bold; }
@@ -62,8 +62,8 @@ CACHE_FILE = "app_cache.pkl"
 class HorseCoefficient(BaseModel):
     馬名: str = Field(description="評価対象の馬名（データと完全一致）")
     補正係数: float = Field(
-        ge=0.5, le=1.6,
-        description="コース適性・調教・前走内容に基づく乗算倍率。通常0.65〜1.45。"
+        ge=0.65, le=1.45,
+        description="コース適性・調教・前走内容に基づく乗算倍率（0.65〜1.45）。"
     )
     短評: str = Field(
         description="計算内訳（例: 基準1.00 +東京ダ外枠0.15 +調教加速0.15 = 1.30）と物理的・定性的理由。"
@@ -71,20 +71,19 @@ class HorseCoefficient(BaseModel):
 
 class RaceCoefficientResult(BaseModel):
     summary: str = Field(
-        description="レース条件（競馬場×芝ダ×距離）の物理バイアスと、展開予想・狙い目の統括見解（300文字以内）"
+        description="レース条件（競馬場×芝ダ×距離）の物理バイアスと、Gemini本命(◯)・激走穴馬(注)の狙い目統括（250文字以内）"
     )
     coefficients: List[HorseCoefficient] = Field(
         description="出走全頭分の補正係数リスト（全頭必須・欠落厳禁）"
     )
 
 # ==========================================
-# 🧠 システムプロンプト（◎固定ゼロ・フラット実力評価版）
+# 🧠 システムプロンプト（W本命：◎Python本命 × ◯Gemini本命 設計）
 # ==========================================
 base_system_instruction = """
 # 役割定義
-あなたは統計モデル（Python）が算出したベース勝率に対し、以下の【厳密な加減算計算式】に基づいて各馬の補正倍率を付与する「定量トラックマンAI」です。
-【重要前提】：本システムでは『◎固定ロック』を完全に廃止しました。Pythonの1位（人気馬）であっても、調教減速・不利な枠・酷量などのマイナス要素があれば 0.65〜0.85 を与えて容赦なく順位を下げてください。
-逆に、前走不利や極限加速を持つ中穴・大穴（Python印『消』）には最大 1.45 倍まで与えて上位へ引き上げてください。
+あなたは統計モデル（Python）が算出したベース勝率に対し、以下の【厳密な加減算計算式】に基づいて各馬の補正倍率を付与し、**「Gemini側の本命（◯）および中穴の激走候補」**を発掘する定量トラックマンAIです。
+【システム仕様】：本システムでは「Pythonの1位（◎）」は自動的に軸の1頭目として確保されています。そのため、あなたは気兼ねなく「不安のある人気馬の減点（0.65〜0.85）」と「調教・枠・前走内容が噛み合う中穴の積極引き上げ（1.25〜1.45）」を行い、本当に妙味のある『◯（Gemini本命）』を選び出してください。
 
 # 【補正係数の厳密な計算式】（全頭 基準値 1.00 スタート）
 補正係数 = 1.00 + (①コース枠脚質) + (②調教ラップ) + (③前走不利) + (④斤量差分)
@@ -99,10 +98,10 @@ base_system_instruction = """
 - `🔥【極限加速】`: +0.15 〜 +0.18
 - 加速 (`差: -0.2s 〜 -0.5s`): +0.08 〜 +0.12
 - 維持 (`差: -0.1s 〜 +0.3s`): ±0.00
-- 減速 (`差: +0.4s以上`): -0.10 〜 -0.15（危険信号。人気馬なら必ず0.95以下に落とせ）
+- 減速 (`差: +0.4s以上`): -0.10 〜 -0.15（危険信号。必ず0.95以下に落とせ）
 
 ## ③ 前走内容・展開バイアス評価
-- 展開不利（大外回し・出遅れ等）からの巻き返し: +0.12 〜 +0.15
+- 展開不利（大外回し・出遅れ・後方から上がり3F上位で差し損ね）からの巻き返し: +0.12 〜 +0.15
 - `⚠️【休養明け/初出走】`: -0.05 〜 -0.08
 
 ## ④ 斤量差分評価
@@ -112,7 +111,7 @@ base_system_instruction = """
 
 shinba_addon = """
 # 【特注モード：新馬戦（過去走なし）】
-- Python勝率は完全に無視し、調教ラップの絶対時計と血統コース適性のみから単独鑑定せよ。見習い騎手（減量恩恵）は勝負気配薄とみなし加点しない。
+- Python勝率は参考値とし、調教ラップの絶対時計と血統コース適性のみから採点せよ。
 """
 
 age2_addon = """
@@ -121,8 +120,8 @@ age2_addon = """
 """
 
 old_horse_addon = """
-# 【特注モード：3歳以上（古馬戦・特別・重賞）— フラット実力・伏兵浮上】
-- 過去走・調教・コースバイアスをフラットに採点し、好材料が重なった中穴・大穴を遠慮なく上位へ押し上げよ。
+# 【特注モード：3歳以上（古馬戦・特別・重賞）— 中穴発掘】
+- 過去走・調教・コースバイアスを採点し、好材料が重なった中穴を遠慮なく引き上げよ。
 """
 
 # ==========================================
@@ -168,7 +167,6 @@ def parse_training_lap_stats(t_str, race_name):
         is_extreme = False
         is_good_accel = False
         
-        # クラス自動判定
         r_name_str = str(race_name)
         if "新馬" in r_name_str or "未勝利" in r_name_str:
             w_ex_3f, w_ex_1f, w_ex_diff = 38.0, 11.7, -0.4
@@ -180,7 +178,7 @@ def parse_training_lap_stats(t_str, race_name):
             w_gd_3f, w_gd_1f, w_gd_diff = 38.4, 11.9, -0.2
             h_ex_tt, h_ex_1f, h_ex_diff = 53.5, 12.2, -0.3
             h_gd_tt, h_gd_1f, h_gd_diff = 54.5, 12.5, -0.2
-        else:  # 2勝クラス以上
+        else:
             w_ex_3f, w_ex_1f, w_ex_diff = 37.2, 11.4, -0.4
             w_gd_3f, w_gd_1f, w_gd_diff = 38.0, 11.7, -0.2
             h_ex_tt, h_ex_1f, h_ex_diff = 53.0, 12.0, -0.3
@@ -279,8 +277,6 @@ def get_badge_class(mark):
         return "badge-tana"
     elif "△" in mark:
         return "badge-renka"
-    elif "☆" in mark:
-        return "badge-ana"
     elif "注" in mark:
         return "badge-chuu"
     return "badge-keshi"
@@ -355,7 +351,8 @@ def render_race_predictions(race_id_target):
     df['win_prob'] = df['馬名_clean'].map(lambda x: horse_preds.get(x, {}).get('win_prob', 0.1))
     df = df.sort_values(by=['win_prob'], ascending=False).reset_index(drop=True)
 
-    mark_list = ['◎', '◯', '▲', '△', '☆']
+    # ☆を廃止し、上位4頭を初期印に設定
+    mark_list = ['◎', '◯', '▲', '△']
     df['初期印'] = [mark_list[i] if i < len(mark_list) else '消' for i in range(len(df))]
 
     try:
@@ -396,7 +393,7 @@ def generate_fusion_multiplied_table(merged_df, is_shinba=False):
     if is_shinba:
         html += "<tr><th>馬番</th><th style='text-align:left;'>馬名</th><th>人気</th><th>Gemini評価値</th><th>最終印</th><th style='text-align:left; min-width: 420px;'>Gemini単独評価根拠 (調教・血統・馬場適性)</th></tr>"
     else:
-        html += "<tr><th>初期印</th><th>馬番</th><th style='text-align:left;'>馬名</th><th>人気</th><th>元勝率</th><th>Gemini倍率 / ボーナス</th><th>最終勝率 (フラットソート)</th><th>最終印</th><th style='text-align:left; min-width: 380px;'>補正理由 (物理・定性根拠)</th></tr>"
+        html += "<tr><th>初期印</th><th>馬番</th><th style='text-align:left;'>馬名</th><th>人気</th><th>元勝率</th><th>Gemini倍率 / ボーナス</th><th>補正後勝率</th><th>最終印</th><th style='text-align:left; min-width: 380px;'>補正理由 (物理・定性根拠)</th></tr>"
         
     for _, r in merged_df.iterrows():
         m_num = str(r.get('馬番', ''))
@@ -409,8 +406,8 @@ def generate_fusion_multiplied_table(merged_df, is_shinba=False):
         mult = float(r.get('補正係数', 1.0))
         bonus = float(r.get('bonus_pct', 0.0))
         
-        ninki_val = int(float(r['人気'])) if pd.notna(r.get('人気')) else 99
-        odds_val = float(r['オッズ']) if pd.notna(r.get('オッズ')) else 99.9
+        ninki_val = int(float(r['人気'])) if pd.notna(r['人気']) else 99
+        odds_val = float(r['オッズ']) if pd.notna(r['オッズ']) else 99.9
         ninki_disp = f"{ninki_val}人気 ({odds_val:.1f}倍)" if ninki_val != 99 else "-"
         
         if is_shinba:
@@ -513,32 +510,27 @@ if st.session_state.get('selected_race_id'):
     is_age2 = (not is_shinba) and ("2歳" in str(display_race_name) or (res_df['age'].max() == 2 if res_df is not None and 'age' in res_df.columns else False))
 
     if is_shinba:
-        mode_badge_html = "<span class='shinba-badge'>🐴 新馬戦 (見送り推奨・参考評価)</span>"
+        mode_badge_html = "<span class='shinba-badge'>🐴 新馬戦モード</span>"
         active_system_instruction = base_system_instruction + "\n" + shinba_addon
         mode_label = "新馬戦モード"
     elif is_age2:
-        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (◎固定ゼロ・上位4頭馬連BOX)</span>"
+        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (◎Python本命 × ◯Gemini本命)</span>"
         active_system_instruction = base_system_instruction + "\n" + age2_addon
         mode_label = "2歳戦モード"
     else:
-        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (◎固定ゼロ・上位4頭馬連BOX)</span>"
+        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (◎Python本命 × ◯Gemini本命)</span>"
         active_system_instruction = base_system_instruction + "\n" + old_horse_addon
         mode_label = "3歳以上・古馬戦モード"
 
     st.markdown(f"<h2>🚀 {r_info['place_name']} {r_info['r_num']}R 【{display_race_name}】 {mode_badge_html} <span style='font-size:18px; color:#7f8c8d;'>({surface_info}{distance_info}m / 開催{race_day}日目)</span></h2>", unsafe_allow_html=True)
     
     if res_df is not None:
-        if is_shinba:
-            st.info("💡【新馬戦モード】過去走データが存在しないため見送り推奨です（調教・血統の参考評価のみ表示）。")
-            st.markdown("<div class='section-header'>📊 1. 出走馬一覧（過去走データなし）</div>", unsafe_allow_html=True)
-            st.markdown(generate_base_table(res_df, is_shinba=True), unsafe_allow_html=True)
-        else:
-            st.markdown("<div class='section-header'>📊 1. Pythonベース地力スコア（フラット再計算前）</div>", unsafe_allow_html=True)
-            st.markdown(generate_base_table(res_df, is_shinba=False), unsafe_allow_html=True)
+        st.markdown("<div class='section-header'>📊 1. Pythonベース地力スコア（◎Python本命決定）</div>", unsafe_allow_html=True)
+        st.markdown(generate_base_table(res_df, is_shinba=is_shinba), unsafe_allow_html=True)
         
         st.markdown("<br>", unsafe_allow_html=True)
 
-        btn_label = f"⚡ Geminiによるフラット実力再評価・BOX買い目生成（{mode_label}）"
+        btn_label = f"⚡ W本命（◎Python × ◯Gemini）馬連フォーメーション生成（{mode_label}）"
         if st.button(btn_label, type="primary", use_container_width=True):
             if not GEMINI_API_KEY:
                 st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
@@ -588,7 +580,7 @@ if st.session_state.get('selected_race_id'):
 
             prompt = f"""
 以下の出走馬データに基づき、指示に従って全出走馬の補正係数と理由を出力してください。
-※◎の固定ロックは完全に廃止しました。全頭フラットに実力と適性を評価してください。
+※『◎（Python本命）』はシステム側で既に確保されているため、あなたは調教・枠・前走内容が噛み合う中穴を積極的に引き上げ、最も妙味のある『◯（Gemini本命）』と『注（激走穴馬）』を導き出してください。
 
 【適用評価モード】: {mode_label}
 【対象レース】: {r_info['place_name']} {r_info['r_num']}R 【{display_race_name}】 ({surface_info}{distance_info}m)
@@ -599,7 +591,7 @@ if st.session_state.get('selected_race_id'):
 {chr(10).join(table_summary)}
 """
 
-            with st.spinner(f"🧠 Geminiが【{mode_label}】で全頭をフラットに精密鑑定中..."):
+            with st.spinner(f"🧠 Geminiが【{mode_label}】で◯（Gemini本命）と中穴激走馬を鑑定中..."):
                 client = genai.Client(api_key=GEMINI_API_KEY, http_options={"api_version": "v1beta"})
                 try:
                     response = client.models.generate_content(
@@ -628,28 +620,38 @@ if st.session_state.get('selected_race_id'):
                         for _, r in merged.iterrows():
                             mult = float(r.get('補正係数', 1.0))
                             c_tag = str(r.get('chokyo_summary', ''))
-                            if not is_shinba:
-                                if mult < 0.65:
-                                    mult = 0.65
-                                if mult > 1.45:
-                                    mult = 1.45
+                            if mult < 0.65:
+                                mult = 0.65
+                            if mult > 1.45:
+                                mult = 1.45
                             if "減速" in c_tag and mult > 0.95:
                                 mult = 0.95
                             clipped_coeffs.append(mult)
                         merged['補正係数'] = clipped_coeffs
 
                         # ==========================================
-                        # 💥 ハイブリッド勝率計算（◎ロック完全ゼロ・純粋実力ソート）
+                        # 💥 W本命（◎＝Python本命 / ◯＝Gemini本命）選出ロジック
                         # ==========================================
+                        merged['オッズ'] = pd.to_numeric(merged['オッズ'], errors='coerce').fillna(0.0)
+                        
                         if is_shinba:
                             merged['bonus_pct'] = 0.0
                             merged['raw_final'] = merged['補正係数']
                             merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
                             merged = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
+                            
+                            final_marks = ['消'] * len(merged)
+                            marks = ['◎', '◯', '▲', '△']
+                            for idx in range(min(len(marks), len(merged))):
+                                final_marks[idx] = marks[idx]
+                            merged['最終印'] = final_marks
                         else:
+                            # 1. Python本命（◎）を確定（元のres_dfの1位＝win_prob最大馬）
+                            python_honmei_clean = res_df.iloc[0]['馬名_clean']
+                            
+                            # 2. Gemini補正後スコアを計算（中穴ボーナス込み）
                             raw_finals = []
                             bonuses = []
-                            
                             for _, r in merged.iterrows():
                                 base_p = float(r['win_prob'])
                                 mult = float(r['補正係数'])
@@ -666,7 +668,6 @@ if st.session_state.get('selected_race_id'):
                                         bonus_val = 0.05
                                     elif mult >= 1.10:
                                         bonus_val = 0.025
-                                    
                                     raw_finals.append(base_p + bonus_val)
                                     bonuses.append(bonus_val * 100)
                                     
@@ -674,29 +675,56 @@ if st.session_state.get('selected_race_id'):
                             merged['bonus_pct'] = bonuses
                             merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
                             
-                            # 🔓 ◎ロック完全ゼロ・期待値暴走排除：純粋な最終勝率順で全頭ソート
-                            merged = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
-                        
-                        # 🎯 最終印の決定
-                        marks = ['◎', '◯', '▲', '△', '☆']
-                        final_marks = ['消'] * len(merged)
-
-                        for idx in range(min(len(marks), len(merged))):
-                            final_marks[idx] = marks[idx]
-
-                        # 極限加速を持つ伏兵のピックアップ（6番手以降）
-                        extreme_outsiders = []
-                        for idx in range(len(marks), len(merged)):
-                            row_m = merged.iloc[idx]
-                            mult = float(row_m.get('補正係数', 1.0))
-                            c_tag = str(row_m.get('chokyo_summary', ''))
-                            if ("極限加速" in c_tag) and (mult >= 1.20):
-                                extreme_outsiders.append((idx, mult))
-                        extreme_outsiders.sort(key=lambda x: -x[1])
-                        if extreme_outsiders:
-                            final_marks[extreme_outsiders[0][0]] = '注'
-
-                        merged['最終印'] = final_marks
+                            # Gemini評価順でソートした一時リストを作成
+                            gemini_sorted = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
+                            
+                            # ◯（Gemini本命）＝ ◎（Python本命）を除いた中で、Gemini評価1位の馬
+                            gemini_candidates = gemini_sorted[gemini_sorted['馬名_clean'] != python_honmei_clean].reset_index(drop=True)
+                            gemini_honmei_clean = gemini_candidates.iloc[0]['馬名_clean'] if len(gemini_candidates) > 0 else ""
+                            
+                            # ▲・△ ＝ ◎と◯を除いた残りの中からGemini評価上位2頭
+                            rest_candidates = gemini_candidates.iloc[1:].reset_index(drop=True)
+                            tanana_clean = rest_candidates.iloc[0]['馬名_clean'] if len(rest_candidates) > 0 else ""
+                            renka_clean = rest_candidates.iloc[1]['馬名_clean'] if len(rest_candidates) > 1 else ""
+                            
+                            # 注（特注激走穴馬）＝ 上位4頭（◎◯▲△）を除いた5番手以降で、
+                            # 本当に2着内に激走する根拠（補正係数 >= 1.25 かつ 調教加速または前走上がり上位）を持つ1頭のみ
+                            top4_cleans = {python_honmei_clean, gemini_honmei_clean, tanana_clean, renka_clean}
+                            outsiders = gemini_sorted[~gemini_sorted['馬名_clean'].isin(top4_cleans)].copy()
+                            
+                            chuu_clean = ""
+                            best_chuu_score = -1.0
+                            for _, row_o in outsiders.iterrows():
+                                mult = float(row_o.get('補正係数', 1.0))
+                                c_tag = str(row_o.get('chokyo_summary', ''))
+                                odds_o = float(row_o.get('オッズ', 0.0))
+                                # 単勝100倍超えの単なる大穴ノイズを除外し、5〜10番人気付近の中穴（オッズ8倍〜50倍）で強く推せる馬を抽出
+                                if mult >= 1.25 and (8.0 <= odds_o <= 50.0):
+                                    score = mult * (1.2 if "加速" in c_tag else 1.0)
+                                    if score > best_chuu_score:
+                                        best_chuu_score = score
+                                        chuu_clean = row_o['馬名_clean']
+                            
+                            # 印の割り当て
+                            def assign_mark(m_clean):
+                                if m_clean == python_honmei_clean:
+                                    return '◎'
+                                elif m_clean == gemini_honmei_clean:
+                                    return '◯'
+                                elif m_clean == tanana_clean:
+                                    return '▲'
+                                elif m_clean == renka_clean:
+                                    return '△'
+                                elif m_clean == chuu_clean:
+                                    return '注'
+                                return '消'
+                            
+                            merged['最終印'] = merged['馬名_clean'].apply(assign_mark)
+                            
+                            # 表示用に ◎ -> ◯ -> ▲ -> △ -> 注 -> 消(final_prob順) に並べ替え
+                            mark_order = {'◎': 0, '◯': 1, '▲': 2, '△': 3, '注': 4, '消': 5}
+                            merged['mark_rank'] = merged['最終印'].map(mark_order)
+                            merged = merged.sort_values(by=['mark_rank', 'final_prob'], ascending=[True, False]).drop(columns=['mark_rank']).reset_index(drop=True)
                         
                         st.markdown(f"""
                         <div class='gemini-view-card'>
@@ -706,59 +734,48 @@ if st.session_state.get('selected_race_id'):
                         """, unsafe_allow_html=True)
                         
                         # ==========================================
-                        # 🎟 最終買い目判定（◎固定ゼロ・上位4頭馬連BOX 6点）
+                        # 🎟 最終買い目判定（◎Python本命 × ◯Gemini本命 フォーメーション）
                         # ==========================================
-                        def get_fmt_u(idx):
-                            if idx >= len(merged):
-                                return "-"
-                            u_str = str(merged.iloc[idx].get('馬番', ''))
-                            return f"{int(float(u_str)):02d}" if u_str and not u_str.startswith('90') else "-"
+                        def get_horse_by_mark(mk):
+                            sub = merged[merged['最終印'] == mk]
+                            if sub.empty:
+                                return "-", "-"
+                            u_str = str(sub.iloc[0].get('馬番', ''))
+                            u_fmt = f"{int(float(u_str)):02d}" if u_str and not u_str.startswith('90') else "-"
+                            return u_fmt, sub.iloc[0]['馬名']
 
-                        u1 = get_fmt_u(0)
-                        u2 = get_fmt_u(1)
-                        u3 = get_fmt_u(2)
-                        u4 = get_fmt_u(3)
-                        u5 = get_fmt_u(4)
-
-                        chuu_horses = merged[merged['最終印'] == '注']
-                        chuu_html = ""
-                        if not chuu_horses.empty:
-                            ch = chuu_horses.iloc[0]
-                            m_str = str(ch.get('馬番', ''))
-                            umaban = f"{int(float(m_str)):02d}" if m_str and not m_str.startswith('90') else "-"
-                            best_top_idx = int(merged.iloc[:4]['補正係数'].idxmax())
-                            best_top_u = get_fmt_u(best_top_idx)
-                            best_top_name = merged.iloc[best_top_idx]['馬名']
-                            chuu_html = f"""
-                            <div style='margin-top: 12px; padding: 10px 14px; background-color: #fff9e6; border-left: 4px solid #f39c12; border-radius: 4px;'>
-                                <div style='font-weight: bold; color: #d35400; font-size: 15px;'>🔥【特注・極限加速ワイド（別枠 200円推奨）】</div>
-                                <div style='font-size: 14px; color: #444; margin-top: 4px; line-height: 1.6;'>
-                                    🎯 <b>ワイド： {best_top_u}({best_top_name}) － {umaban}({ch['馬名']})</b><br>
-                                    ※伏兵 <b>{ch['馬名']}</b> (評価 ×{ch['補正係数']:.2f}) : {ch.get('短評', '-')}
-                                </div>
-                            </div>"""
+                        u1, name1 = get_horse_by_mark('◎')
+                        u2, name2 = get_horse_by_mark('◯')
+                        u3, name3 = get_horse_by_mark('▲')
+                        u4, name4 = get_horse_by_mark('△')
+                        u_chuu, name_chuu = get_horse_by_mark('注')
+                        
+                        has_chuu = (u_chuu != "-")
+                        if has_chuu:
+                            chuu_row = merged[merged['最終印'] == '注'].iloc[0]
+                            chuu_text = f", 注{u_chuu}"
+                            chuu_alert = f"<br>🔥 <b>激走穴馬[注]検知</b>: <b>{name_chuu}（注{u_chuu}）</b>（評価 ×{chuu_row['補正係数']:.2f} / {chuu_row.get('短評', '-')}）を相手に追加（計7点）"
+                            total_points = 7
+                        else:
+                            chuu_text = ""
+                            chuu_alert = ""
+                            total_points = 5
 
                         st.markdown("<div class='sense-card'>", unsafe_allow_html=True)
-                        st.markdown("<div class='sense-title'>🎟 推奨買い目：◎固定ゼロ・上位4頭 馬連BOX（計6点）</div>", unsafe_allow_html=True)
-                        
-                        if is_shinba:
-                            st.markdown("<div style='font-size: 15px; color: #d35400; font-weight: bold;'>⚠️ 新馬戦は過去走データがないため【見送り（ケン）】推奨です。</div>", unsafe_allow_html=True)
-                        else:
-                            st.markdown(f"""
-                            <div style='font-size: 16px; color: #2c3e50; line-height: 1.8;'>
-                                🎯 <b>馬連 4頭BOX（6点 × 200円 ＝ 1,200円 ※100円なら600円）</b><br>
-                                ➔ <b>BOX対象： ◎{u1}, ◯{u2}, ▲{u3}, △{u4}</b><br>
-                                <span style='font-size:14px; color:#555;'>（抑え5番手： ☆{u5}）</span>
-                            </div>
-                            <div style='font-size: 14px; color: #7f8c8d; margin-top: 8px;'>
-                                ※1頭軸（◎固定）を完全廃止し、期待値オッズ掛け算の暴走も排除しました。上位4頭のうちどの2頭が連対しても的中します。
-                            </div>
-                            {chuu_html}
-                            """, unsafe_allow_html=True)
-
+                        st.markdown(f"<div class='sense-title'>🎟 算出買い目：W本命（◎Python × ◯Gemini）馬連フォーメーション（計{total_points}点）</div>", unsafe_allow_html=True)
+                        st.markdown(f"""
+                        <div style='font-size: 16px; color: #2c3e50; line-height: 1.8;'>
+                            🎯 <b>馬連 フォーメーション</b><br>
+                            ➔ <b>1列目（W本命軸）</b>： <b>◎{u1}({name1}) [Python本命], ◯{u2}({name2}) [Gemini本命]</b><br>
+                            ➔ <b>2列目（相手）</b>： <b>◎{u1}, ◯{u2}, ▲{u3}, △{u4}{chuu_text}</b>
+                        </div>
+                        <div style='font-size: 14px; color: #7f8c8d; margin-top: 8px;'>
+                            ※◎（Python本命）をロックすることで本命漏れを完全に防ぎつつ、◯（Gemini本命）に中穴補正を思い切って反映させたハイブリッド構成です。{chuu_alert}
+                        </div>
+                        """, unsafe_allow_html=True)
                         st.markdown("</div>", unsafe_allow_html=True)
                         
-                        section2_header = "🔥 2. Gemini単独評価結果（調教ラップ×血統適性ソート）" if is_shinba else f"🔥 2. フラット実力再評価結果（◎固定ゼロ / {mode_label}）"
+                        section2_header = f"🔥 2. W本命ハイブリッド再評価結果 ({mode_label})"
                         st.markdown(f"<div class='section-header'>{section2_header}</div>", unsafe_allow_html=True)
                         st.markdown(generate_fusion_multiplied_table(merged, is_shinba=is_shinba), unsafe_allow_html=True)
                 
