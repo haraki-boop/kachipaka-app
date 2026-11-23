@@ -1,4 +1,3 @@
-
 import os
 import re
 import json
@@ -15,7 +14,7 @@ from typing import List
 # ==========================================
 # 🎨 アプリの基本設定 & スタイル定義
 # ==========================================
-st.set_page_config(page_title="AI予想 勝ちぱかくん (大穴ボーナス特化版)", page_icon="logo.png", layout="wide")
+st.set_page_config(page_title="AI予想 勝ちぱかくん (大穴ボーナス特化・馬連4点版)", page_icon="logo.png", layout="wide")
 
 st.markdown("""
 <style>
@@ -122,6 +121,11 @@ shinba_addon = """
 - Python勝率は完全に無視し、調教ラップの絶対時計と血統コース適性のみから単独鑑定せよ。見習い騎手（減量恩恵）は勝負気配薄とみなし加点しない。
 """
 
+age2_addon = """
+# 【特注モード：2歳戦（未勝利・1勝クラス）— 成長重視】
+- コースバイアス（①）を ±0.06〜0.08 と控えめにし、②調教ラップでの「🔥極限加速」や良化の加点幅を +0.18 まで引き上げて成長度を高く評価せよ。
+"""
+
 old_horse_addon = """
 # 【特注モード：3歳以上（古馬戦・特別・重賞）— ヒモ穴発掘】
 - 前走4着以下の伏兵に対し、①〜③のプラス要素が重なれば一気に 1.30〜1.45 へ引き上げよ。
@@ -182,7 +186,7 @@ def parse_training_lap_stats(t_str, race_name):
             w_gd_3f, w_gd_1f, w_gd_diff = 38.4, 11.9, -0.2
             h_ex_tt, h_ex_1f, h_ex_diff = 53.5, 12.2, -0.3
             h_gd_tt, h_gd_1f, h_gd_diff = 54.5, 12.5, -0.2
-        else: # 2勝クラス以上
+        else:  # 2勝クラス以上
             w_ex_3f, w_ex_1f, w_ex_diff = 37.2, 11.4, -0.4
             w_gd_3f, w_gd_1f, w_gd_diff = 38.0, 11.7, -0.2
             h_ex_tt, h_ex_1f, h_ex_diff = 53.0, 12.0, -0.3
@@ -252,30 +256,56 @@ def format_weight_analysis(kinryo_val, min_w, max_w, avg_w, has_weight_gap, past
                 tags.append(f"【前走比 {diff_p1:+.1f}kg: 減量恩恵】")
             elif diff_p1 >= 3.0 and not is_good_prev:
                 tags.append(f"【急激な重量増】")
-    except: pass
+    except:
+        pass
 
     if has_weight_gap:
         if kinryo_val >= 59.0:
             tags.append(f"【59kg以上の酷量】")
         elif kinryo_val == min_w and (max_w - min_w) >= 3.0:
-            if not is_shinba: tags.append(f"【ハンデ最軽量】")
+            if not is_shinba:
+                tags.append(f"【ハンデ最軽量】")
             
     return f"斤量:{kinryo_val:.1f}kg " + " ".join(tags)
 
 def clean_name(text):
-    if pd.isna(text): return ""
+    if pd.isna(text):
+        return ""
     s = unicodedata.normalize('NFKC', str(text))
     return re.sub(r'[\s・･.\-ー_]+', '', s).strip().upper()
 
 def get_badge_class(mark):
-    if pd.isna(mark): return "badge-keshi"
-    if "◎" in mark: return "badge-honmei"
-    elif "◯" in mark: return "badge-taikou"
-    elif "▲" in mark: return "badge-tana"
-    elif "△" in mark: return "badge-renka"
-    elif "☆" in mark: return "badge-ana"
-    elif "注" in mark: return "badge-chuu"
+    if pd.isna(mark):
+        return "badge-keshi"
+    if "◎" in mark:
+        return "badge-honmei"
+    elif "◯" in mark:
+        return "badge-taikou"
+    elif "▲" in mark:
+        return "badge-tana"
+    elif "△" in mark:
+        return "badge-renka"
+    elif "☆" in mark:
+        return "badge-ana"
+    elif "注" in mark:
+        return "badge-chuu"
     return "badge-keshi"
+
+def normalize_kyakushitsu(k_str):
+    k = str(k_str).strip()
+    if pd.isna(k_str) or k in ['nan', 'NaN', 'None', '', '-']:
+        return "不明"
+    if "大" in k or "逃" in k:
+        return "逃げ"
+    if "先" in k:
+        return "先行"
+    if "差" in k:
+        return "差し"
+    if "追" in k:
+        return "追込"
+    if "マ" in k:
+        return "自在"
+    return "不明"
 
 @st.cache_data
 def load_future_data():
@@ -286,6 +316,10 @@ def load_future_data():
         df_f['r_num'] = pd.to_numeric(df_f['race_id'].str[-2:], errors='coerce').fillna(1).astype(int)
         df_f['day_label'] = df_f['date'].astype(str).str.strip() if 'date' in df_f.columns else "当日"
         df_f['馬名_clean'] = df_f['馬名'].astype(str).apply(clean_name)
+        if '推測脚質' in df_f.columns:
+            df_f['推測脚質'] = df_f['推測脚質'].apply(normalize_kyakushitsu)
+        else:
+            df_f['推測脚質'] = "不明"
         for i, row in df_f.iterrows():
             if pd.isna(row['馬番']) or str(row['馬番']).strip() in ["", "nan", "NaN"]:
                 df_f.at[i, '馬番'] = str(90 + i)
@@ -295,21 +329,25 @@ def load_future_data():
 @st.cache_data
 def load_cache():
     if os.path.exists(CACHE_FILE):
-        try: return joblib.load(CACHE_FILE)
-        except Exception: return {}
+        try:
+            return joblib.load(CACHE_FILE)
+        except Exception:
+            return {}
     return {}
 
 df_future = load_future_data()
 
 def render_race_predictions(race_id_target):
-    if df_future.empty: return None, None, None, None, None
+    if df_future.empty:
+        return None, None
     cache_data = load_cache()
     if not cache_data:
         st.warning("⚠️ キャッシュファイル(app_cache.pkl)が見つかりません。")
-        return None, None, None, None, None
+        return None, None
     
     df = df_future[df_future['race_id'].astype(str) == str(race_id_target)].copy()
-    if df.empty: return None, None, None, None, None
+    if df.empty:
+        return None, None
 
     all_preds = cache_data.get('predictions', {})
     target_key = str(race_id_target).zfill(12)
@@ -317,7 +355,7 @@ def render_race_predictions(race_id_target):
     
     if not predictions:
         st.error(f"⚠️ レースID '{target_key}' の計算済みデータが見つかりません。")
-        return None, None, None, None, None
+        return None, None
 
     horse_preds = predictions.get('horses', {})
     df['win_prob'] = df['馬名_clean'].map(lambda x: horse_preds.get(x, {}).get('win_prob', 0.1))
@@ -326,12 +364,10 @@ def render_race_predictions(race_id_target):
     mark_list = ['◎', '◯', '▲', '△', '☆']
     df['初期印'] = [mark_list[i] if i < len(mark_list) else '消' for i in range(len(df))]
 
-    def fmt_m(val):
-        v_str = str(val)
-        return "未定" if v_str.startswith("90") or int(float(v_str)) >= 90 else f"{int(float(v_str)):02d}"
-
-    try: race_day = int(target_key[8:10])
-    except: race_day = 1
+    try:
+        race_day = int(target_key[8:10])
+    except:
+        race_day = 1
 
     return df, race_day
 
@@ -384,21 +420,25 @@ def generate_fusion_multiplied_table(merged_df, is_shinba=False):
         ninki_disp = f"{ninki_val}人気 ({odds_val:.1f}倍)" if ninki_val != 99 else "-"
         
         if is_shinba:
-            if mult >= 1.15: mult_str = f"<span class='multiplier-up'>★ {mult:.2f}</span>"
-            elif mult <= 0.85: mult_str = f"<span class='multiplier-down'>▼ {mult:.2f}</span>"
-            else: mult_str = f"<span class='multiplier-flat'>- {mult:.2f}</span>"
+            if mult >= 1.15:
+                mult_str = f"<span class='multiplier-up'>★ {mult:.2f}</span>"
+            elif mult <= 0.85:
+                mult_str = f"<span class='multiplier-down'>▼ {mult:.2f}</span>"
+            else:
+                mult_str = f"<span class='multiplier-flat'>- {mult:.2f}</span>"
         else:
             if b_mark == '消':
-                # 伏兵の勝率ボーナス表示
                 if bonus > 0:
                     mult_str = f"<span class='multiplier-up' style='color:#e67e22;'>ボーナス +{bonus:.1f}%</span> (評価 ×{mult:.2f})"
                 else:
                     mult_str = f"<span class='multiplier-flat'>- (評価 ×{mult:.2f})</span>"
             else:
-                # 印内の掛け算表示
-                if mult >= 1.15: mult_str = f"<span class='multiplier-up'>乗算 ×{mult:.2f} ⬆</span>"
-                elif mult <= 0.85: mult_str = f"<span class='multiplier-down'>乗算 ×{mult:.2f} ⬇</span>"
-                else: mult_str = f"<span class='multiplier-flat'>乗算 ×{mult:.2f}</span>"
+                if mult >= 1.15:
+                    mult_str = f"<span class='multiplier-up'>乗算 ×{mult:.2f} ⬆</span>"
+                elif mult <= 0.85:
+                    mult_str = f"<span class='multiplier-down'>乗算 ×{mult:.2f} ⬇</span>"
+                else:
+                    mult_str = f"<span class='multiplier-flat'>乗算 ×{mult:.2f}</span>"
             
         tanpyo = r.get('短評', '-')
             
@@ -428,7 +468,8 @@ st.sidebar.button("🔄 画面リロード", on_click=clear_all_caches, use_cont
 
 col_logo, col_main = st.columns([1, 4])
 if os.path.exists("logo.png"):
-    with col_logo: st.image("logo.png", use_container_width=True)
+    with col_logo:
+        st.image("logo.png", use_container_width=True)
 
 with col_main:
     st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択</div>", unsafe_allow_html=True)
@@ -454,19 +495,21 @@ with col_main:
                         r_df = place_df[place_df['r_num'] == r]
                         r_id = r_df['race_id'].iloc[0]
                         r_name = str(r_df.get('race_name', pd.Series([''])).iloc[0]).strip()
-                        if cols[k].button(f"{r}R {r_name}" if r_name and r_name!='nan' else f"{r}R", key=f"btn_{r_id}", use_container_width=True):
+                        if cols[k].button(f"{r}R {r_name}" if r_name and r_name != 'nan' else f"{r}R", key=f"btn_{r_id}", use_container_width=True):
                             st.session_state['selected_race_id'] = r_id
 
 if st.session_state.get('selected_race_id'):
     t_id = str(st.session_state['selected_race_id'])
     t_rows = df_future[df_future['race_id'].astype(str) == t_id]
-    if t_rows.empty: st.stop()
+    if t_rows.empty:
+        st.stop()
 
     r_info = t_rows.iloc[0]
     st.markdown("---")
     
     display_race_name = r_info.get('race_name', '')
-    if pd.isna(display_race_name) or display_race_name == 'nan': display_race_name = ''
+    if pd.isna(display_race_name) or display_race_name == 'nan':
+        display_race_name = ''
     surface_info = r_info.get('surface', '不明')
     distance_info = r_info.get('distance', '')
     
@@ -480,11 +523,11 @@ if st.session_state.get('selected_race_id'):
         active_system_instruction = base_system_instruction + "\n" + shinba_addon
         mode_label = "新馬戦モード"
     elif is_age2:
-        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (少点数・厚張り推奨)</span>"
+        mode_badge_html = "<span class='age2-badge'>🌱 2歳戦モード (馬連4点・厚張り推奨)</span>"
         active_system_instruction = base_system_instruction + "\n" + age2_addon
         mode_label = "2歳戦モード"
     else:
-        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (大穴ボーナス特化)</span>"
+        mode_badge_html = "<span class='old-badge'>🔥 3歳以上・古馬戦モード (大穴ボーナス・馬連4点)</span>"
         active_system_instruction = base_system_instruction + "\n" + old_horse_addon
         mode_label = "3歳以上・古馬戦モード"
 
@@ -544,7 +587,7 @@ if st.session_state.get('selected_race_id'):
                 )
                 
                 lock_note = "【システム固定本命◎】" if (not is_shinba and r.get('初期印') == '◎') else ""
-                python_prob_str = f"Python勝率:(新馬戦のため無効)" if is_shinba else f"Python勝率:{win_val:.1f}% {lock_note}"
+                python_prob_str = "Python勝率:(新馬戦のため無効)" if is_shinba else f"Python勝率:{win_val:.1f}% {lock_note}"
                 info = (f"馬番:{display_m} | 馬名:{r.get('馬名','')} | {python_prob_str} | {weight_info} | "
                         f"脚質:{kyakushitsu_val} | 騎手:{jockey_val} | {blood_info} | "
                         f"前走:{past_summary} | 調教分析:{chokyo_summary}")
@@ -592,8 +635,10 @@ if st.session_state.get('selected_race_id'):
                             mult = float(r.get('補正係数', 1.0))
                             c_tag = str(r.get('chokyo_summary', ''))
                             if not is_shinba:
-                                if mult < 0.65: mult = 0.65
-                                if mult > 1.45: mult = 1.45
+                                if mult < 0.65:
+                                    mult = 0.65
+                                if mult > 1.45:
+                                    mult = 1.45
                             if "減速" in c_tag and mult > 1.00:
                                 mult = 1.00
                             clipped_coeffs.append(mult)
@@ -621,15 +666,16 @@ if st.session_state.get('selected_race_id'):
                                 mark = r['初期印']
                                 
                                 if mark != '消':
-                                    # 印内は掛け算
                                     raw_finals.append(base_p * mult)
                                     bonuses.append(0.0)
                                 else:
-                                    # 印外はボーナス加算
                                     bonus_val = 0.0
-                                    if mult >= 1.30: bonus_val = 0.08
-                                    elif mult >= 1.20: bonus_val = 0.05
-                                    elif mult >= 1.10: bonus_val = 0.025
+                                    if mult >= 1.30:
+                                        bonus_val = 0.08
+                                    elif mult >= 1.20:
+                                        bonus_val = 0.05
+                                    elif mult >= 1.10:
+                                        bonus_val = 0.025
                                     
                                     raw_finals.append(base_p + bonus_val)
                                     bonuses.append(bonus_val * 100)
@@ -673,9 +719,20 @@ if st.session_state.get('selected_race_id'):
                         </div>
                         """, unsafe_allow_html=True)
                         
-                        h_o = merged.iloc[0]
-                        o_m_str = str(h_o.get('馬番', ''))
-                        o_umaban = f"{int(float(o_m_str)):02d}" if o_m_str and not o_m_str.startswith('90') else "-"
+                        # ==========================================
+                        # 🎟 最終買い目判定（馬連4点・傾斜厚張り1,000円）
+                        # ==========================================
+                        def get_fmt_u(idx):
+                            if idx >= len(merged):
+                                return "-"
+                            u_str = str(merged.iloc[idx].get('馬番', ''))
+                            return f"{int(float(u_str)):02d}" if u_str and not u_str.startswith('90') else "-"
+
+                        u_honmei = get_fmt_u(0)
+                        u_taikou = get_fmt_u(1)
+                        u_tanana = get_fmt_u(2)
+                        u_renka1 = get_fmt_u(3)
+                        u_renka2 = get_fmt_u(4)
                         
                         lock_status = "⚠️【危険検知・ロック解除】◎2番手譲渡" if (not is_shinba and is_danger) else "🔒【強軸◎固定】"
 
@@ -694,7 +751,7 @@ if st.session_state.get('selected_race_id'):
                             </div>"""
 
                         st.markdown("<div class='sense-card'>", unsafe_allow_html=True)
-                        st.markdown("<div class='sense-title'>🎟 少点数・厚張り推奨買い目（1レース 1,000円配分）</div>", unsafe_allow_html=True)
+                        st.markdown("<div class='sense-title'>🎟 推奨買い目：馬連1頭軸 4点傾斜厚張り（1レース 1,000円配分）</div>", unsafe_allow_html=True)
                         
                         if is_shinba:
                             st.markdown("""
@@ -704,14 +761,15 @@ if st.session_state.get('selected_race_id'):
                             """, unsafe_allow_html=True)
                         else:
                             st.markdown(f"""
-                            <div style='font-size: 16px; color: #2c3e50; line-height: 1.7;'>
-                                🎯 <b>馬連（2点 × 200円 ＝ 400円）</b><br>
-                                ➔ <b>◎{o_umaban} － ◯, ▲</b><br><br>
-                                🎯 <b>三連複 2頭軸（3点 × 200円 ＝ 600円）</b><br>
-                                ➔ <b>◎{o_umaban} － ◯ － ▲, △, ☆</b><br>
+                            <div style='font-size: 16px; color: #2c3e50; line-height: 1.8;'>
+                                🎯 <b>馬連 流し（計4点 ＝ 1,000円）</b><br>
+                                ➔ <b>◎{u_honmei} － ◯{u_taikou}</b> ： <b>300円</b>（大本線）<br>
+                                ➔ <b>◎{u_honmei} － ▲{u_tanana}</b> ： <b>300円</b>（本線）<br>
+                                ➔ <b>◎{u_honmei} － △{u_renka1}</b> ： <b>200円</b>（中穴ボーナス圏）<br>
+                                ➔ <b>◎{u_honmei} － ☆{u_renka2}</b> ： <b>200円</b>（大穴ボーナス圏）
                             </div>
                             <div style='font-size: 14px; color: #7f8c8d; margin-top: 8px;'>
-                                ※合計 5点 / 1,000円。◎か◯の片方が飛んでも、もう片方が連対すれば馬連で回収できる「ダブルヒット構造」です。<br>
+                                ※勝率ボーナスで引き上げた伏兵（△・☆）まで馬連で網羅する高回収率フォーメーションです。<br>
                                 ※軸状態: {lock_status}
                             </div>
                             {chuu_html}
