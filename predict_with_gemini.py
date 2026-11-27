@@ -382,9 +382,9 @@ def render_race_predictions(race_id_target):
     return df, race_day
 
 # ==========================================
-# 🧠 コア計算＆Gemini実行関数（単体・一括共通）
+# 🧠 コア計算＆Gemini実行関数（レート制限リトライ付き）
 # ==========================================
-def run_gemini_for_race(t_id):
+def run_gemini_for_race(t_id, max_retries=4):
     t_rows = df_future[df_future['race_id'].astype(str) == str(t_id)]
     if t_rows.empty:
         return None
@@ -458,16 +458,25 @@ def run_gemini_for_race(t_id):
 """
 
     client = genai.Client(api_key=GEMINI_API_KEY, http_options={"api_version": "v1beta"})
-    response = client.models.generate_content(
-        model='gemini-2.5-flash',
-        contents=prompt,
-        config=types.GenerateContentConfig(
-            system_instruction=active_system_instruction,
-            temperature=0.1,
-            response_mime_type="application/json",
-            response_schema=RaceCoefficientResult,
-        )
-    )
+    response = None
+    for attempt in range(max_retries):
+        try:
+            response = client.models.generate_content(
+                model='gemini-2.5-flash',
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=active_system_instruction,
+                    temperature=0.1,
+                    response_mime_type="application/json",
+                    response_schema=RaceCoefficientResult,
+                )
+            )
+            break
+        except Exception as e:
+            if attempt < max_retries - 1:
+                time.sleep(15 * (attempt + 1))
+            else:
+                raise e
     
     result = RaceCoefficientResult.model_validate_json(response.text)
     coeff_df = pd.DataFrame([c.model_dump() for c in result.coefficients])
@@ -553,7 +562,6 @@ def run_gemini_for_race(t_id):
         merged['mark_rank'] = merged['最終印'].map(mark_order)
         merged = merged.sort_values(by=['mark_rank', 'final_prob'], ascending=[True, False]).drop(columns=['mark_rank']).reset_index(drop=True)
 
-    # 保存用シリアライズデータ作成
     horses_records = []
     for _, r in merged.iterrows():
         m_str = str(r.get('馬番', ''))
@@ -595,7 +603,6 @@ def build_daily_export_text(day_label, day_df):
     saved_all = load_saved_results()
     lines = [f"【{day_label} 勝ちぱかくん AI予想 確定データ一覧】", "=" * 50, ""]
     
-    # 開催場（東京→京都など）＆レース番号順
     for place in day_df['place_name'].unique():
         place_df = day_df[day_df['place_name'] == place]
         lines.append(f"■■■ {place}競馬場 ■■■")
@@ -749,15 +756,16 @@ with col_main:
     day_df = df_future[df_future['day_label'] == sel_date]
 
     # ==========================================
-    # 🚀 日別一括生成＆自動保存バー
+    # 🚀 日別一括生成＆自動保存バー（未生成のみ続きから実行）
     # ==========================================
     col_batch1, col_batch2 = st.columns([2, 1])
     with col_batch1:
-        if st.button(f"🚀 【{sel_date}】対象全レースを一括生成＆自動保存（新馬・障害除外）", type="primary", use_container_width=True):
+        if st.button(f"🚀 【{sel_date}】未生成レースを一括生成＆自動保存（新馬・障害除外）", type="primary", use_container_width=True):
             if not GEMINI_API_KEY:
                 st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
                 st.stop()
             
+            saved_now = load_saved_results()
             target_rids = []
             for place in day_df['place_name'].unique():
                 p_df = day_df[day_df['place_name'] == place]
@@ -765,29 +773,35 @@ with col_main:
                     r_sub = p_df[p_df['r_num'] == r_num]
                     r_name = str(r_sub['race_name'].iloc[0]).strip()
                     surf = str(r_sub['surface'].iloc[0]).strip()
+                    rid = str(r_sub['race_id'].iloc[0])
                     if "新馬" in r_name or "障害" in r_name or surf == "障":
                         continue
-                    target_rids.append((place, r_num, r_name, str(r_sub['race_id'].iloc[0])))
+                    if rid in saved_now:
+                        continue
+                    target_rids.append((place, r_num, r_name, rid))
             
-            prog = st.progress(0)
-            status_txt = st.empty()
-            for idx, (pl, rn, rnm, rid) in enumerate(target_rids):
-                status_txt.info(f"⏳ ({idx+1}/{len(target_rids)}) {pl}{rn}R 【{rnm}】 を鑑定＆自動保存中...")
-                try:
-                    run_gemini_for_race(rid)
-                except Exception as e:
-                    st.warning(f"⚠️ {pl}{rn}R エラー: {e}")
-                prog.progress((idx + 1) / len(target_rids))
-                time.sleep(0.5)
-            
-            # テキストファイルにも自動保存
-            safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
-            export_txt = build_daily_export_text(sel_date, day_df)
-            txt_filename = f"blog_export_{safe_date}.txt"
-            with open(txt_filename, "w", encoding="utf-8") as f:
-                f.write(export_txt)
-            
-            status_txt.success(f"✅ 【{sel_date}】全{len(target_rids)}レースの生成・自動保存が完了しました！（保存先: {txt_filename}）")
+            if not target_rids:
+                st.success(f"✅ 【{sel_date}】対象全レースは既に生成済みです！")
+            else:
+                prog = st.progress(0)
+                status_txt = st.empty()
+                for idx, (pl, rn, rnm, rid) in enumerate(target_rids):
+                    status_txt.info(f"⏳ ({idx+1}/{len(target_rids)}) {pl}{rn}R 【{rnm}】 を鑑定＆自動保存中...（レート制限回避のため4秒間隔で実行）")
+                    try:
+                        run_gemini_for_race(rid)
+                    except Exception as e:
+                        st.error(f"❌ {pl}{rn}R エラー: {e}")
+                    prog.progress((idx + 1) / len(target_rids))
+                    if idx < len(target_rids) - 1:
+                        time.sleep(4.0)
+                
+                safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
+                export_txt = build_daily_export_text(sel_date, day_df)
+                txt_filename = f"blog_export_{safe_date}.txt"
+                with open(txt_filename, "w", encoding="utf-8") as f:
+                    f.write(export_txt)
+                
+                status_txt.success(f"✅ 【{sel_date}】残り{len(target_rids)}レースの生成・自動保存が完了しました！（保存先: {txt_filename}）")
 
     with col_batch2:
         export_txt_now = build_daily_export_text(sel_date, day_df)
