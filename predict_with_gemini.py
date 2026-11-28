@@ -53,10 +53,12 @@ st.markdown("""
 if 'selected_race_id' not in st.session_state:
     st.session_state['selected_race_id'] = None
 
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-FUTURE_CSV = "future_races.csv"
-CACHE_FILE = "app_cache.pkl"
-RESULTS_STORE_FILE = "gemini_saved_results.json"
+FUTURE_CSV = os.path.join(BASE_DIR, "future_races.csv")
+CACHE_FILE = os.path.join(BASE_DIR, "app_cache.pkl")
+RESULTS_STORE_FILE = os.path.join(BASE_DIR, "gemini_saved_results.json")
+LOGO_FILE = os.path.join(BASE_DIR, "logo.png")
 
 # ==========================================
 # 📊 Pydanticによる係数出力スキーマ
@@ -127,13 +129,14 @@ old_horse_addon = """
 """
 
 # ==========================================
-# 💾 保存・読込ヘルパー関数
+# 💾 保存・読込ヘルパー関数（絶対パス固定）
 # ==========================================
 def load_saved_results():
     if os.path.exists(RESULTS_STORE_FILE):
         try:
             with open(RESULTS_STORE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                return data if isinstance(data, dict) else {}
         except Exception:
             return {}
     return {}
@@ -599,8 +602,9 @@ def run_gemini_for_race(t_id, max_retries=4):
 # ==========================================
 # 📝 ブログ記事・一括出力テキスト生成関数
 # ==========================================
-def build_daily_export_text(day_label, day_df):
-    saved_all = load_saved_results()
+def build_daily_export_text(day_label, day_df, saved_all=None):
+    if saved_all is None:
+        saved_all = load_saved_results()
     lines = [f"【{day_label} 勝ちぱかくん AI予想 確定データ一覧】", "=" * 50, ""]
     
     for place in day_df['place_name'].unique():
@@ -739,11 +743,12 @@ def clear_all_caches():
 # 🎯 画面表示
 # ==========================================
 st.sidebar.button("🔄 画面リロード", on_click=clear_all_caches, use_container_width=True)
+st.sidebar.caption(f"保存先: `{RESULTS_STORE_FILE}`")
 
 col_logo, col_main = st.columns([1, 4])
-if os.path.exists("logo.png"):
+if os.path.exists(LOGO_FILE):
     with col_logo:
-        st.image("logo.png", use_container_width=True)
+        st.image(LOGO_FILE, use_container_width=True)
 
 with col_main:
     st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択 & 日別一括生成</div>", unsafe_allow_html=True)
@@ -754,6 +759,9 @@ with col_main:
     dates = sorted(df_future['day_label'].unique())
     sel_date = st.radio("開催日", dates, horizontal=True, label_visibility="collapsed")
     day_df = df_future[df_future['day_label'] == sel_date]
+    saved_all_current = load_saved_results()
+    safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
+    txt_filename = os.path.join(BASE_DIR, f"blog_export_{safe_date}.txt")
 
     # ==========================================
     # 🚀 日別一括生成＆自動保存バー（未生成のみ続きから実行）
@@ -765,7 +773,6 @@ with col_main:
                 st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
                 st.stop()
             
-            saved_now = load_saved_results()
             target_rids = []
             for place in day_df['place_name'].unique():
                 p_df = day_df[day_df['place_name'] == place]
@@ -776,7 +783,7 @@ with col_main:
                     rid = str(r_sub['race_id'].iloc[0])
                     if "新馬" in r_name or "障害" in r_name or surf == "障":
                         continue
-                    if rid in saved_now:
+                    if rid in saved_all_current:
                         continue
                     target_rids.append((place, r_num, r_name, rid))
             
@@ -795,17 +802,16 @@ with col_main:
                     if idx < len(target_rids) - 1:
                         time.sleep(4.0)
                 
-                safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
-                export_txt = build_daily_export_text(sel_date, day_df)
-                txt_filename = f"blog_export_{safe_date}.txt"
+                saved_after = load_saved_results()
+                export_txt = build_daily_export_text(sel_date, day_df, saved_after)
                 with open(txt_filename, "w", encoding="utf-8") as f:
                     f.write(export_txt)
                 
                 status_txt.success(f"✅ 【{sel_date}】残り{len(target_rids)}レースの生成・自動保存が完了しました！（保存先: {txt_filename}）")
+                st.rerun()
 
+    export_txt_now = build_daily_export_text(sel_date, day_df, saved_all_current)
     with col_batch2:
-        export_txt_now = build_daily_export_text(sel_date, day_df)
-        safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
         st.download_button(
             label=f"📥 【{sel_date}】一括テキストDL",
             data=export_txt_now,
@@ -819,7 +825,6 @@ with col_main:
 
     places = day_df['place_name'].unique()
     place_tabs = st.tabs([f"📍 {p}" for p in places])
-    saved_all_check = load_saved_results()
     for i, place in enumerate(places):
         with place_tabs[i]:
             place_df = day_df[day_df['place_name'] == place]
@@ -832,7 +837,7 @@ with col_main:
                         r_df = place_df[place_df['r_num'] == r]
                         r_id = str(r_df['race_id'].iloc[0])
                         r_name = str(r_df.get('race_name', pd.Series([''])).iloc[0]).strip()
-                        done_mark = "✅ " if r_id in saved_all_check else ""
+                        done_mark = "✅ " if r_id in saved_all_current else ""
                         btn_txt = f"{done_mark}{r}R {r_name}" if r_name and r_name != 'nan' else f"{done_mark}{r}R"
                         if cols[k].button(btn_txt, key=f"btn_{r_id}", use_container_width=True):
                             st.session_state['selected_race_id'] = r_id
@@ -874,13 +879,15 @@ if st.session_state.get('selected_race_id'):
         st.markdown(generate_base_table(res_df, is_shinba=is_shinba), unsafe_allow_html=True)
         st.markdown("<br>", unsafe_allow_html=True)
 
-        saved_all = load_saved_results()
-        if t_id in saved_all:
-            display_saved_payload(saved_all[t_id])
+        if t_id in saved_all_current:
+            display_saved_payload(saved_all_current[t_id])
             if st.button(f"🔄 このレースのみ再計算して上書き保存（{mode_label}）", key=f"regen_{t_id}"):
                 with st.spinner("🧠 再計算中..."):
                     payload = run_gemini_for_race(t_id)
                     if payload:
+                        saved_after = load_saved_results()
+                        with open(txt_filename, "w", encoding="utf-8") as f:
+                            f.write(build_daily_export_text(sel_date, day_df, saved_after))
                         st.rerun()
         else:
             btn_label = f"⚡ W本命（◎Python × ◯Gemini）馬連フォーメーション生成＆自動保存（{mode_label}）"
@@ -891,4 +898,7 @@ if st.session_state.get('selected_race_id'):
                 with st.spinner(f"🧠 Geminiが【{mode_label}】で鑑定＆自動保存中..."):
                     payload = run_gemini_for_race(t_id)
                     if payload:
+                        saved_after = load_saved_results()
+                        with open(txt_filename, "w", encoding="utf-8") as f:
+                            f.write(build_daily_export_text(sel_date, day_df, saved_after))
                         st.rerun()
