@@ -374,7 +374,7 @@ def render_race_predictions(race_id_target):
     df['win_prob'] = df['馬名_clean'].map(lambda x: horse_preds.get(x, {}).get('win_prob', 0.1))
     df = df.sort_values(by=['win_prob'], ascending=False).reset_index(drop=True)
 
-    mark_list = ['◎', '◯', '▲', '△']
+    mark_list = ['◎', '◯', '▲', '△', '☆']
     df['初期印'] = [mark_list[i] if i < len(mark_list) else '消' for i in range(len(df))]
 
     try:
@@ -385,7 +385,7 @@ def render_race_predictions(race_id_target):
     return df, race_day
 
 # ==========================================
-# 🧠 コア計算＆Gemini実行関数（レート制限リトライ付き）
+# 🧠 コア計算＆Gemini実行関数
 # ==========================================
 def run_gemini_for_race(t_id, max_retries=4):
     t_rows = df_future[df_future['race_id'].astype(str) == str(t_id)]
@@ -416,8 +416,11 @@ def run_gemini_for_race(t_id, max_retries=4):
         mode_label = "3歳以上・古馬戦モード"
 
     total_horses = len(res_df)
+
     weights = res_df['斤量'].astype(float)
-    min_w, max_w, avg_w = float(weights.min()), float(weights.max()), float(weights.mean())
+    min_w = float(weights.min())
+    max_w = float(weights.max())
+    avg_w = float(weights.mean())
     has_weight_gap = (max_w - min_w) >= 0.5
 
     res_df['chokyo_summary'] = res_df['調教タイム'].apply(lambda x: parse_training_lap_stats(x, display_race_name))
@@ -427,12 +430,18 @@ def run_gemini_for_race(t_id, max_retries=4):
     ]
 
     table_summary = []
-    for _, r in res_df.iterrows():
+    for i, (_, r) in enumerate(res_df.iterrows()):
         m_str = str(r['馬番'])
         display_m = "未定" if m_str.startswith("90") else f"{int(float(m_str)):02d}"
         win_val = float(r.get('win_prob', 0)) * 100
+        weight_info = r['weight_info']
+        jockey_val = str(r.get('騎手', '-'))
+        kyakushitsu_val = str(r.get('推測脚質', '-'))
         sire = str(r.get('父', '不明'))
         bms = str(r.get('母父', '不明'))
+        blood_info = f"血統: 父[{sire}] 母父[{bms}]"
+        chokyo_summary = r['chokyo_summary']
+        
         past_summary = parse_past_race_stats(
             order_str=r.get('前走着順', '-'),
             passage_str=r.get('前走通過順', '-'),
@@ -441,10 +450,11 @@ def run_gemini_for_race(t_id, max_retries=4):
             interval_str=r.get('間隔', ''),
             is_shinba=is_shinba
         )
+        
         python_prob_str = "Python勝率:(新馬戦のため無効)" if is_shinba else f"Python勝率:{win_val:.1f}%"
-        info = (f"馬番:{display_m} | 馬名:{r.get('馬名','')} | {python_prob_str} | {r['weight_info']} | "
-                f"脚質:{r.get('推測脚質', '-')} | 騎手:{r.get('騎手', '-')} | 血統: 父[{sire}] 母父[{bms}] | "
-                f"前走:{past_summary} | 調教分析:{r['chokyo_summary']}")
+        info = (f"馬番:{display_m} | 馬名:{r.get('馬名','')} | {python_prob_str} | {weight_info} | "
+                f"脚質:{kyakushitsu_val} | 騎手:{jockey_val} | {blood_info} | "
+                f"前走:{past_summary} | 調教分析:{chokyo_summary}")
         table_summary.append(info)
 
     prompt = f"""
@@ -480,7 +490,7 @@ def run_gemini_for_race(t_id, max_retries=4):
                 time.sleep(15 * (attempt + 1))
             else:
                 raise e
-    
+
     result = RaceCoefficientResult.model_validate_json(response.text)
     coeff_df = pd.DataFrame([c.model_dump() for c in result.coefficients])
     coeff_df['馬名_clean'] = coeff_df['馬名'].astype(str).apply(clean_name)
@@ -494,11 +504,18 @@ def run_gemini_for_race(t_id, max_retries=4):
     for _, r in merged.iterrows():
         mult = float(r.get('補正係数', 1.0))
         c_tag = str(r.get('chokyo_summary', ''))
-        mult = max(0.65, min(1.45, mult))
+        if mult < 0.65:
+            mult = 0.65
+        if mult > 1.45:
+            mult = 1.45
         if "減速" in c_tag and mult > 0.95:
             mult = 0.95
         clipped_coeffs.append(mult)
     merged['補正係数'] = clipped_coeffs
+
+    # ==========================================
+    # 💥 W本命（◎＝Python本命 / ◯＝Gemini本命）選出ロジック
+    # ==========================================
     merged['オッズ'] = pd.to_numeric(merged['オッズ'], errors='coerce').fillna(0.0)
     
     if is_shinba:
@@ -506,6 +523,7 @@ def run_gemini_for_race(t_id, max_retries=4):
         merged['raw_final'] = merged['補正係数']
         merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
         merged = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
+        
         final_marks = ['消'] * len(merged)
         marks = ['◎', '◯', '▲', '△']
         for idx in range(min(len(marks), len(merged))):
@@ -513,16 +531,25 @@ def run_gemini_for_race(t_id, max_retries=4):
         merged['最終印'] = final_marks
     else:
         python_honmei_clean = res_df.iloc[0]['馬名_clean']
-        raw_finals, bonuses = [], []
+        
+        raw_finals = []
+        bonuses = []
         for _, r in merged.iterrows():
             base_p = float(r['win_prob'])
             mult = float(r['補正係数'])
             mark = r['初期印']
+            
             if mark != '消':
                 raw_finals.append(base_p * mult)
                 bonuses.append(0.0)
             else:
-                bonus_val = 0.08 if mult >= 1.30 else (0.05 if mult >= 1.20 else (0.025 if mult >= 1.10 else 0.0))
+                bonus_val = 0.0
+                if mult >= 1.30:
+                    bonus_val = 0.08
+                elif mult >= 1.20:
+                    bonus_val = 0.05
+                elif mult >= 1.10:
+                    bonus_val = 0.025
                 raw_finals.append(base_p + bonus_val)
                 bonuses.append(bonus_val * 100)
                 
@@ -531,8 +558,10 @@ def run_gemini_for_race(t_id, max_retries=4):
         merged['final_prob'] = merged['raw_final'] / merged['raw_final'].sum()
         
         gemini_sorted = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
+        
         gemini_candidates = gemini_sorted[gemini_sorted['馬名_clean'] != python_honmei_clean].reset_index(drop=True)
         gemini_honmei_clean = gemini_candidates.iloc[0]['馬名_clean'] if len(gemini_candidates) > 0 else ""
+        
         rest_candidates = gemini_candidates.iloc[1:].reset_index(drop=True)
         tanana_clean = rest_candidates.iloc[0]['馬名_clean'] if len(rest_candidates) > 0 else ""
         renka_clean = rest_candidates.iloc[1]['馬名_clean'] if len(rest_candidates) > 1 else ""
@@ -553,17 +582,95 @@ def run_gemini_for_race(t_id, max_retries=4):
                     chuu_clean = row_o['馬名_clean']
         
         def assign_mark(m_clean):
-            if m_clean == python_honmei_clean: return '◎'
-            if m_clean == gemini_honmei_clean: return '◯'
-            if m_clean == tanana_clean: return '▲'
-            if m_clean == renka_clean: return '△'
-            if m_clean == chuu_clean: return '注'
+            if m_clean == python_honmei_clean:
+                return '◎'
+            elif m_clean == gemini_honmei_clean:
+                return '◯'
+            elif m_clean == tanana_clean:
+                return '▲'
+            elif m_clean == renka_clean:
+                return '△'
+            elif m_clean == chuu_clean:
+                return '注'
             return '消'
         
         merged['最終印'] = merged['馬名_clean'].apply(assign_mark)
+        
         mark_order = {'◎': 0, '◯': 1, '▲': 2, '△': 3, '注': 4, '消': 5}
         merged['mark_rank'] = merged['最終印'].map(mark_order)
         merged = merged.sort_values(by=['mark_rank', 'final_prob'], ascending=[True, False]).drop(columns=['mark_rank']).reset_index(drop=True)
+
+    # ==========================================
+    # 🎟 最終買い目判定
+    # ==========================================
+    def get_horse_info_by_mark(mk):
+        sub = merged[merged['最終印'] == mk]
+        if sub.empty:
+            return None
+        row_h = sub.iloc[0]
+        u_str = str(row_h.get('馬番', ''))
+        u_fmt = f"{int(float(u_str)):02d}" if u_str and not u_str.startswith('90') else "-"
+        ninki = int(float(row_h['人気'])) if pd.notna(row_h.get('人気')) else 99
+        odds = float(row_h['オッズ']) if pd.notna(row_h.get('オッズ')) else 99.9
+        return {
+            'mark': mk,
+            'umaban': u_fmt,
+            'name': row_h['馬名'],
+            'ninki': ninki,
+            'odds': odds,
+            'coeff': float(row_h.get('補正係数', 1.0)),
+            'tanpyo': row_h.get('短評', '-')
+        }
+
+    h1 = get_horse_info_by_mark('◎')
+    h2 = get_horse_info_by_mark('◯')
+    h3 = get_horse_info_by_mark('▲')
+    h4 = get_horse_info_by_mark('△')
+    h_chuu = get_horse_info_by_mark('注')
+
+    top4_list = [h for h in [h1, h2, h3, h4] if h is not None]
+    top_ninki_count = sum(1 for h in top4_list if h['ninki'] <= 4)
+
+    bet_status = "BUY"
+    bet_reason = ""
+    filtered_pairs_data = []
+    cut_pairs_str = []
+
+    if is_shinba:
+        bet_status = "SKIP_SHINBA"
+        bet_reason = "新馬戦は過去走データがないため【見（ケン）】推奨です。"
+    elif top_ninki_count >= 3:
+        bet_status = "SKIP_FAV"
+        top_ninki_names = [f"{h['mark']}{h['umaban']} {h['name']}({h['ninki']}人気)" for h in top4_list if h['ninki'] <= 4]
+        bet_reason = f"上位4頭（◎◯▲△）のうち {top_ninki_count}頭が1〜4番人気 に集中しているため見送ります。（該当: {', '.join(top_ninki_names)}）"
+    else:
+        axis_horses = [h for h in [h1, h2] if h is not None]
+        target_horses = [h for h in [h1, h2, h3, h4, h_chuu] if h is not None]
+
+        raw_pairs = []
+        seen_pairs = set()
+        for ax in axis_horses:
+            for tg in target_horses:
+                if ax['umaban'] == tg['umaban'] or ax['umaban'] == "-" or tg['umaban'] == "-":
+                    continue
+                pair_key = tuple(sorted([ax['umaban'], tg['umaban']]))
+                if pair_key not in seen_pairs:
+                    seen_pairs.add(pair_key)
+                    raw_pairs.append((ax, tg))
+
+        for a, b in raw_pairs:
+            is_cheap_pair = (a['ninki'] <= 4 and b['ninki'] <= 4)
+            if is_cheap_pair:
+                cut_pairs_str.append(f"{a['umaban']}-{b['umaban']}({a['ninki']}・{b['ninki']}人気)")
+            else:
+                filtered_pairs_data.append({
+                    "a_mark": a['mark'], "a_umaban": a['umaban'], "a_name": a['name'], "a_ninki": a['ninki'],
+                    "b_mark": b['mark'], "b_umaban": b['umaban'], "b_name": b['name'], "b_ninki": b['ninki']
+                })
+
+        if not filtered_pairs_data:
+            bet_status = "SKIP_TRIGAMI"
+            bet_reason = "1〜4番人気同士の組み合わせを除外した結果、有効な中穴ラインが残らないため見送ります。"
 
     horses_records = []
     for _, r in merged.iterrows():
@@ -574,7 +681,7 @@ def run_gemini_for_race(t_id, max_retries=4):
             "馬番": u_fmt,
             "馬名": r.get('馬名', '-'),
             "人気": int(float(r['人気'])) if pd.notna(r.get('人気')) else 99,
-            "オッズ": float(r['オッズ']) if pd.notna(r.get('オッズ')) else 0.0,
+            "オッズ": float(r['オッズ']) if pd.notna(r.get('オッズ')) else 99.9,
             "win_prob": float(r.get('win_prob', 0)),
             "補正係数": float(r.get('補正係数', 1.0)),
             "bonus_pct": float(r.get('bonus_pct', 0.0)),
@@ -594,6 +701,10 @@ def run_gemini_for_race(t_id, max_retries=4):
         "mode_label": mode_label,
         "is_shinba": bool(is_shinba),
         "summary": result.summary,
+        "bet_status": bet_status,
+        "bet_reason": bet_reason,
+        "filtered_pairs": filtered_pairs_data,
+        "cut_pairs_str": cut_pairs_str,
         "horses": horses_records
     }
     save_race_result(t_id, payload)
@@ -626,17 +737,17 @@ def build_daily_export_text(day_label, day_df, saved_all=None):
                 continue
                 
             res = saved_all[r_id]
+            b_status = res.get('bet_status', 'BUY')
+            if b_status != 'BUY':
+                lines.append(f"  買い目：【見（ケン）】 {res.get('bet_reason', '')}")
+            else:
+                pairs = res.get('filtered_pairs', [])
+                pair_txts = [f"{p['a_mark']}{p['a_umaban']}-{p['b_mark']}{p['b_umaban']}({p['a_ninki']}×{p['b_ninki']}人気)" for p in pairs]
+                lines.append(f"  買い目（馬連厳選 {len(pairs)}点）: {', '.join(pair_txts)}")
+                if res.get('cut_pairs_str'):
+                    lines.append(f"  （トリガミカット済み: {', '.join(res['cut_pairs_str'])}）")
+            
             picked = [h for h in res['horses'] if h['最終印'] != '消']
-            
-            u_map = {h['最終印']: h['馬番'] for h in picked}
-            u1, u2 = u_map.get('◎', '-'), u_map.get('◯', '-')
-            u3, u4 = u_map.get('▲', '-'), u_map.get('△', '-')
-            u_chuu = u_map.get('注', '')
-            
-            aite = f"◎{u1}, ◯{u2}, ▲{u3}, △{u4}" + (f", 注{u_chuu}" if u_chuu else "")
-            pts = 7 if u_chuu else 5
-            lines.append(f"  買い目（馬連フォーメーション {pts}点）: 1列目[◎{u1}, ◯{u2}] － 2列目[{aite}]")
-            
             for h in picked:
                 ninki_s = f"{h['人気']}人気 {h['オッズ']:.1f}倍" if h['人気'] != 99 else "-"
                 lines.append(f"  {h['最終印']} {h['馬番']} {h['馬名']} ({ninki_s} | 元:{h['win_prob']*100:.1f}% -> 補正後:{h['final_prob']*100:.1f}% | 係数:×{h['補正係数']:.2f}) : {h['短評']}")
@@ -703,34 +814,45 @@ def display_saved_payload(payload):
     </div>
     """, unsafe_allow_html=True)
 
-    picked = {h['最終印']: h for h in payload['horses'] if h['最終印'] != '消'}
-    u1, name1 = (picked['◎']['馬番'], picked['◎']['馬名']) if '◎' in picked else ("-", "-")
-    u2, name2 = (picked['◯']['馬番'], picked['◯']['馬名']) if '◯' in picked else ("-", "-")
-    u3 = picked['▲']['馬番'] if '▲' in picked else "-"
-    u4 = picked['△']['馬番'] if '△' in picked else "-"
-    
-    if '注' in picked:
-        chuu_h = picked['注']
-        chuu_text = f", 注{chuu_h['馬番']}"
-        chuu_alert = f"<br>🔥 <b>激走穴馬[注]検知</b>: <b>{chuu_h['馬名']}（注{chuu_h['馬番']}）</b>（評価 ×{chuu_h['補正係数']:.2f} / {chuu_h['短評']}）を相手に追加（計7点）"
-        total_points = 7
-    else:
-        chuu_text = ""
-        chuu_alert = ""
-        total_points = 5
-
     st.markdown("<div class='sense-card'>", unsafe_allow_html=True)
-    st.markdown(f"<div class='sense-title'>🎟 算出買い目：W本命（◎Python × ◯Gemini）馬連フォーメーション（計{total_points}点）</div>", unsafe_allow_html=True)
-    st.markdown(f"""
-    <div style='font-size: 16px; color: #2c3e50; line-height: 1.8;'>
-        🎯 <b>馬連 フォーメーション</b><br>
-        ➔ <b>1列目（W本命軸）</b>： <b>◎{u1}({name1}) [Python本命], ◯{u2}({name2}) [Gemini本命]</b><br>
-        ➔ <b>2列目（相手）</b>： <b>◎{u1}, ◯{u2}, ▲{u3}, △{u4}{chuu_text}</b>
-    </div>
-    <div style='font-size: 14px; color: #7f8c8d; margin-top: 8px;'>
-        ※保存済みデータと完全同期しています（ブログ出力と100%一致）。{chuu_alert}
-    </div>
-    """, unsafe_allow_html=True)
+    b_status = payload.get('bet_status', 'BUY')
+    if b_status == 'SKIP_SHINBA':
+        st.markdown("<div class='sense-title'>🎟 算出買い目：新馬戦（見送り推奨）</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size: 15px; color: #d35400; font-weight: bold;'>⚠️ {payload.get('bet_reason', '')}</div>", unsafe_allow_html=True)
+    elif b_status in ('SKIP_FAV', 'SKIP_TRIGAMI'):
+        st.markdown("<div class='sense-title'>🎟 算出買い目：【見（ケン）】見送り判定レース（買い目0点）</div>", unsafe_allow_html=True)
+        st.markdown(f"<div style='font-size: 15px; color: #7f8c8d; line-height: 1.7;'>🛡️ {payload.get('bet_reason', '')}</div>", unsafe_allow_html=True)
+    else:
+        picked = {h['最終印']: h for h in payload['horses'] if h['最終印'] != '消'}
+        h1 = picked.get('◎')
+        h2 = picked.get('◯')
+        h_chuu = picked.get('注')
+        filtered_pairs = payload.get('filtered_pairs', [])
+        cut_pairs_str = payload.get('cut_pairs_str', [])
+        total_points = len(filtered_pairs)
+        
+        buy_lines = [
+            f"・<b>{p['a_mark']}{p['a_umaban']} ({p['a_name']}) － {p['b_mark']}{p['b_umaban']} ({p['b_name']})</b> <span style='font-size:13px; color:#7f8c8d;'>[{p['a_ninki']}人気×{p['b_ninki']}人気]</span>"
+            for p in filtered_pairs
+        ]
+        cut_info = f"<br><span style='font-size: 13px; color: #95a5a6;'>✂️ 1〜4番人気同士カット済み: {', '.join(cut_pairs_str)}</span>" if cut_pairs_str else ""
+        chuu_alert = f"<br>🔥 <b>激走穴馬[注]稼働</b>: <b>{h_chuu['馬名']}（注{h_chuu['馬番']} / {h_chuu['人気']}人気）</b> — {h_chuu['短評']}" if h_chuu else ""
+
+        u1_disp = f"◎{h1['馬番']}({h1['馬名']})" if h1 else "-"
+        u2_disp = f"◯{h2['馬番']}({h2['馬名']})" if h2 else "-"
+
+        st.markdown(f"<div class='sense-title'>🎟 算出買い目：W本命・中穴特化馬連（厳選 {total_points}点）</div>", unsafe_allow_html=True)
+        st.markdown(f"""
+        <div style='font-size: 15px; color: #2c3e50; line-height: 1.8;'>
+            🎯 <b>1列目（W本命）</b>： <b>{u1_disp} [Python本命], {u2_disp} [Gemini本命]</b><br>
+            <div style='margin: 8px 0; padding: 10px 14px; background-color: #f8f9fa; border-radius: 6px;'>
+                {'<br>'.join(buy_lines)}
+            </div>
+        </div>
+        <div style='font-size: 14px; color: #7f8c8d;'>
+            ※上位人気集中レースと1〜4番人気同士のトリガミ目を自動排除し、回収率を最大化する中穴ラインのみを出力しています。{cut_info}{chuu_alert}
+        </div>
+        """, unsafe_allow_html=True)
     st.markdown("</div>", unsafe_allow_html=True)
 
     st.markdown(f"<div class='section-header'>🔥 2. W本命ハイブリッド再評価結果 ({payload['mode_label']})</div>", unsafe_allow_html=True)
@@ -764,7 +886,7 @@ with col_main:
     txt_filename = os.path.join(BASE_DIR, f"blog_export_{safe_date}.txt")
 
     # ==========================================
-    # 🚀 日別一括生成＆自動保存バー（未生成のみ続きから実行）
+    # 🚀 日別一括生成＆自動保存バー
     # ==========================================
     col_batch1, col_batch2 = st.columns([2, 1])
     with col_batch1:
@@ -895,7 +1017,7 @@ if st.session_state.get('selected_race_id'):
                 if not GEMINI_API_KEY:
                     st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
                     st.stop()
-                with st.spinner(f"🧠 Geminiが【{mode_label}】で鑑定＆自動保存中..."):
+                with st.spinner(f"🧠 Geminiが【{mode_label}】で◯（Gemini本命）と中穴激走馬を鑑定＆自動保存中..."):
                     payload = run_gemini_for_race(t_id)
                     if payload:
                         saved_after = load_saved_results()
