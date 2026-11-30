@@ -641,7 +641,7 @@ def run_gemini_for_race(t_id, max_retries=4):
         for _, row_o in outsiders.iterrows():
             mult = float(row_o.get('補正係数', 1.0))
             c_tag = str(row_o.get('chokyo_summary', ''))
-            if mult >= 1.25:
+            if mult >= 1.30:
                 score = mult * (1.2 if "加速" in c_tag else 1.0)
                 if score > best_chuu_score:
                     best_chuu_score = score
