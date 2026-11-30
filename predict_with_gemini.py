@@ -250,14 +250,12 @@ def parse_training_lap_stats(t_str, race_name, hyoka_str=None):
                 is_extreme = True
             elif total_time <= h_gd_tt and final_1f <= h_gd_1f and diff <= h_gd_diff:
                 is_good_accel = True
-            # 修正：加速ラップを踏んでいる馬を誤って減速扱いしない（明確な失速のみ減速）
             is_decel = (diff >= 0.4) or (final_1f >= 13.0 and diff > 0.0)
         else:
             if last_3f <= w_ex_3f and final_1f <= w_ex_1f and diff <= w_ex_diff:
                 is_extreme = True
             elif last_3f <= w_gd_3f and final_1f <= w_gd_1f and diff <= w_gd_diff:
                 is_good_accel = True
-            # 修正：ウッド/CWも明確な失速のみ減速扱い
             is_decel = (diff >= 0.4) or (final_1f >= 12.6 and diff > 0.0)
         
         if is_extreme:
@@ -425,7 +423,6 @@ def render_race_predictions(race_id_target):
     horse_preds = predictions.get('horses', {})
     df['win_prob'] = df['馬名_clean'].map(lambda x: horse_preds.get(x, {}).get('win_prob', 0.1))
 
-    # CSV側で「不明」の推測脚質を app_cache.pkl 側のデータで補完
     def fill_kyakushitsu(row):
         curr = row.get('推測脚質', '不明')
         if curr != '不明':
@@ -560,7 +557,6 @@ def run_gemini_for_race(t_id, max_retries=4):
     result = RaceCoefficientResult.model_validate_json(response.text)
     coeff_df = pd.DataFrame([c.model_dump() for c in result.coefficients])
     coeff_df['馬名_clean'] = coeff_df['馬名'].astype(str).apply(clean_name)
-    # 重複馬名によるマージ崩れを防止
     coeff_df_clean = (
         coeff_df[['馬名_clean', '補正係数', '短評']]
         .dropna(subset=['馬名_clean'])
@@ -610,7 +606,6 @@ def run_gemini_for_race(t_id, max_retries=4):
             mult = float(r['補正係数'])
             mark = r['初期印']
             
-            # 修正：印内（◎〜☆）は常に掛け算。印外（消）も減点時（<1.0）は掛け算で正しく落とし、高評価時（>=1.0）のみ中穴上乗せボーナスを適用
             if mark != '消' or mult < 1.0:
                 raw_finals.append(base_p * mult)
                 bonuses.append(0.0)
@@ -646,8 +641,7 @@ def run_gemini_for_race(t_id, max_retries=4):
         for _, row_o in outsiders.iterrows():
             mult = float(row_o.get('補正係数', 1.0))
             c_tag = str(row_o.get('chokyo_summary', ''))
-            odds_o = float(row_o.get('オッズ', 0.0))
-            if mult >= 1.25 and (8.0 <= odds_o <= 50.0):
+            if mult >= 1.25:
                 score = mult * (1.2 if "加速" in c_tag else 1.0)
                 if score > best_chuu_score:
                     best_chuu_score = score
