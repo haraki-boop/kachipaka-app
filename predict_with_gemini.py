@@ -16,7 +16,7 @@ from typing import List
 # 🎨 アプリの基本設定 & スタイル定義
 # ==========================================
 st.set_page_config(
-    page_title="AI予想 勝ちぱかくん (全685列検証済：総合スコア軸 × 穴馬統計 × Gemini定性)",
+    page_title="AI予想 勝ちぱかくん (全685列検証済：軸安定 × ▲△注シグナル強化)",
     page_icon="logo.png",
     layout="wide"
 )
@@ -77,8 +77,8 @@ LOGO_FILE = os.path.join(BASE_DIR, "logo.png")
 class HorseCoefficient(BaseModel):
     馬名: str = Field(description="評価対象の馬名（データと完全一致）")
     補正係数: float = Field(
-        ge=0.80, le=1.32,
-        description="Python未使用の統計特注シグナル・調教・前走文脈・斤量に基づく乗算倍率（0.80〜1.32）。"
+        ge=0.80, le=1.35,
+        description="Python未使用の統計特注シグナル・調教・前走文脈・斤量に基づく乗算倍率（0.80〜1.35）。"
     )
     短評: str = Field(
         description="計算内訳（例: 基準1.00 +隠れ格上賞金0.08 +隠れ時計上位0.08 +調教加速0.06 = 1.22）と根拠。※『本命』『◯』『注』『穴馬』等の印・人気用語は禁止。"
@@ -106,17 +106,17 @@ base_system_instruction = """
 3. **印の自己宣言禁止**: 最終印（◎◯▲△注・消）はシステム側で決定するため、短評やsummaryに「本命」「◯」「注」等の印宣言を書かないこと。
 4. **加減算の一致と無根拠加点の禁止**: 短評の加減算合計と `補正係数` を一致させること。「調教が良いだけ」「斤量が軽いだけ」で時計・賞金裏付けがない馬への過大加点は厳禁。
 
-# 【補正係数の計算基準】（基準値 1.00 / 範囲 0.80 〜 1.32）
+# 【補正係数の計算基準】（基準値 1.00 / 範囲 0.80 〜 1.35）
 補正係数 = 1.00 + (①Python未評価の6大統計シグナル) + (②調教ラップ変化) + (③前走文脈・斤量変化)
 
 ## ① Python未評価の6大統計シグナル（全685列解析エビデンス）
-- `💎【隠れ時計上位】`（近5/10/20走タイム指数上位 または 前走タイム指数3位以内）: +0.06 〜 +0.11
-- `💎【隠れ格上・賞金上位】`（近3/10/20走の平均獲得賞金比がメンバー上位＝高い相手レベルで揉まれた実績馬）: +0.05 〜 +0.10
-- `💎【コース/舞台職人騎手】`（当コース芝ダ複勝率Z上位 または 当競馬場複勝率Z上位）: +0.05 〜 +0.09
-- `💎【時計×末脚コンボ】`（前走指数5位以内×前走上がり3位以内）: +0.05 〜 +0.09
+- `💎【隠れ時計上位】`（近5/10/20走タイム指数上位 または 前走タイム指数3位以内）: +0.06 〜 +0.12
+- `💎【隠れ格上・賞金上位】`（近3/10/20走の平均獲得賞金比がメンバー上位＝高い相手レベルで揉まれた実績馬）: +0.05 〜 +0.11
+- `💎【コース/舞台職人騎手】`（当コース芝ダ複勝率Z上位 または 当競馬場複勝率Z上位）: +0.05 〜 +0.10
+- `💎【時計×末脚コンボ】`（前走指数5位以内×前走上がり3位以内）: +0.05 〜 +0.10
 - `💎【前走善戦×安定複勝】`（前走4〜5着以内かつ通算複勝率比が上位）: +0.04 〜 +0.07
 - `💎【勝負コンビ/馬場適性】`（騎手×厩舎複勝率Z>=1.2 または 同条件馬場指数Z>=1.0）: +0.04 〜 +0.08
-※複数シグナルが重複する場合は最大 +0.18 まで合算可。
+※複数シグナルが重複する場合は最大 +0.20 まで合算可。
 
 ## ② 調教ラップ・気配
 - `🔥【極限加速】` または 評価Aかつ鋭い加速: +0.05 〜 +0.09
@@ -569,28 +569,28 @@ def enrich_unused_anauma_signals(df_race, cache_data, race_cat, is_graded):
         if z_e5 >= 0.55 or z_e10 >= 0.55 or rk_p1_ti <= 3 or (race_cat == "2歳戦" and rk_e20 <= 4):
             badges.append(f"💎隠れ時計上位(前走{rk_p1_ti}位/近走Z{max(z_e5, z_e10):+.1f})")
             p_texts.append(f"💎【隠れ時計上位】タイム指数Z:{max(z_e5, z_e10):+.2f} / 前走指数:{rk_p1_ti}位 / 長期指数:{rk_e20}位")
-            s_score += 1.9 if (z_e5 >= 0.8 or z_e10 >= 0.8 or rk_p1_ti <= 2) else 1.3
+            s_score += 2.0 if (z_e5 >= 0.8 or z_e10 >= 0.8 or rk_p1_ti <= 2) else 1.4
 
         if (is_graded and (rt_pz3 >= 0.47 or diff_pz10 >= 80.0)) or (not is_graded and race_cat != "2歳戦" and rt_pz20 >= 0.57):
             pz_label = f"近3走賞金比{rt_pz3:.2f}" if is_graded else f"長期賞金比{rt_pz20:.2f}"
             badges.append(f"💎隠れ格上({pz_label})")
             p_texts.append(f"💎【隠れ格上・賞金上位】{pz_label}（高レベル戦実績）")
-            s_score += 1.8 if is_graded else 1.3
+            s_score += 1.9 if is_graded else 1.4
 
         if z_js >= 1.15 or (is_graded and z_jp >= 0.65):
             badges.append(f"💎舞台職人騎手(芝ダZ{z_js:+.1f}/場Z{z_jp:+.1f})")
             p_texts.append(f"💎【舞台職人騎手】芝ダ複勝Z:{z_js:+.2f} / 当開催場複勝Z:{z_jp:+.2f} / 距離順位:{rk_jd}位")
-            s_score += 1.8 if is_graded else 1.2
+            s_score += 1.9 if is_graded else 1.3
 
         if rk_p1_ti <= 5 and rk_ag <= 3:
             badges.append(f"💎指数{rk_p1_ti}位×上り{rk_ag}位")
             p_texts.append(f"💎【時計×末脚コンボ】前走指数{rk_p1_ti}位×上がり{rk_ag}位")
-            s_score += 1.6 if race_cat == "2歳戦" else 1.0
+            s_score += 1.7 if race_cat == "2歳戦" else 1.2
 
         if p1_rk <= 5 and (rt_hpr >= 0.58 or z_hpr >= 0.35):
             badges.append(f"💎前走{p1_rk}着×複勝安定")
             p_texts.append(f"💎【前走善戦×安定複勝】前走{p1_rk}着 / 通算複勝率比:{rt_hpr:.2f}")
-            s_score += 1.1
+            s_score += 1.2
 
         if z_jt >= 1.20 or z_bb >= 1.0:
             sub_b = []
@@ -600,7 +600,7 @@ def enrich_unused_anauma_signals(df_race, cache_data, race_cat, is_graded):
                 sub_b.append(f"馬場Z{z_bb:+.1f}")
             badges.append(f"💎{'・'.join(sub_b)}")
             p_texts.append(f"💎【特注適性】{' / '.join(sub_b)}")
-            s_score += 1.2
+            s_score += 1.3
 
         tags_all.append(" ".join([f"<span class='ana-trigger-badge'>{b}</span>" for b in badges]) if badges else "-")
         prompt_sig_all.append(" / ".join(p_texts) if p_texts else "特筆シグナルなし(標準)")
@@ -658,26 +658,29 @@ def render_race_predictions(race_id_target):
     return df, race_day
 
 # ==========================================
-# 🎯 全685列ハイブリッド「注」選出ロジック
+# 🎯 ▲・△・注 強化版「注」選出ロジック
 # ==========================================
 def select_chuu_horse(outsiders_df, race_cat, is_graded=False):
     if outsiders_df is None or outsiders_df.empty:
         return ""
 
-    min_coeff = 1.15 if is_graded else 1.12
-    cond = (outsiders_df['補正係数'] >= min_coeff) | (
-        (outsiders_df.get('ana_stat_score', 0.0) >= 1.8) & (outsiders_df['補正係数'] >= 1.07)
+    min_coeff = 1.08 if is_graded else 1.05
+    cond = (
+        (outsiders_df['補正係数'] >= min_coeff)
+        | (outsiders_df.get('ana_stat_score', 0.0) >= 1.2)
     )
     elig = outsiders_df[cond].copy()
     if elig.empty:
-        return ""
+        # シグナル条件に当てはまる馬がゼロでも、統計スコアまたは補正係数が最も高い穴候補を拾う
+        elig = outsiders_df.copy()
 
+    # win_prob の土台を残しつつ、ana_stat_score と補正係数の比重を高めて穴馬を拾いやすくする
     elig['chuu_total_eval'] = (
-        elig['補正係数'] * 0.52
-        + (elig.get('ana_stat_score', 0.0) * 0.14)
-        + (elig['final_prob'] * 8.0) * 0.34
+        (elig.get('ana_stat_score', 0.0) * 0.45)
+        + (elig['補正係数'] * 0.35)
+        + (elig['win_prob'] * 6.0) * 0.20
     )
-    elig = elig.sort_values(by=['chuu_total_eval', '補正係数', 'final_prob'], ascending=[False, False, False])
+    elig = elig.sort_values(by=['chuu_total_eval', 'ana_stat_score', '補正係数'], ascending=[False, False, False])
     return str(elig.iloc[0]['馬名_clean'])
 
 # ==========================================
@@ -702,38 +705,31 @@ def evaluate_betting_strategy(horses_list):
         return (
             "⏳ オッズ・枠順確定前（確定後に期待値パターンを自動判定）",
             "ev-banner-b",
-            "馬番・オッズ確定後に、◎が3〜8番人気なら『単勝＋◎1頭軸』、上位人気集中なら『見送り（ケン）』へ自動分岐します。"
+            "◎◯の軸バランスを維持しつつ、▲△注の統計シグナル強化枠から中穴・大穴候補を抽出しています。オッズ確定後に買う・見送りを判断してください。"
         )
 
     if (3 <= hon_pop <= 8) or (hon_odds >= 5.0 and hon_pop <= 10):
         return (
             f"🔥 【パターンA：勝負レース！】◎({h_hon['馬名']})が{hon_pop}番人気({hon_odds:.1f}倍)の期待値お宝軸",
             "ev-banner-a",
-            f"最終◎({h_hon['馬名']})が世間で盲点になっています！無駄な裏スジは削り、<b>『◎の単勝』＋『馬連（またはワイド）◎－◯▲△注（3〜4点）1頭軸流し』</b>が回収率を最大化しやすいパターンです。"
+            f"最終◎({h_hon['馬名']})が中穴〜上位圏で妙味があります。▲△注の穴・統計シグナル馬と絡めた中穴馬連を中心に検討しやすいレースです。"
         )
 
     if chalk_top4 >= 3 and len(ana_partners) == 0:
         return (
-            "🛑 【パターンC：見送り（ケン）推奨】上位人気集中・トリガミ警戒レース",
+            "🛑 【パターンC：上位人気中心レース】安目警戒・取捨判断推奨",
             "ev-banner-c",
-            "上位印と世間の1〜3番人気が重なっており、多点買いするとトリガミになりやすいレースです。資金防衛のため<b>『見送り』</b>推奨（買うなら馬単◎→◯▲の2点絞り等）。"
-        )
-
-    if hon_coeff <= 0.92:
-        return (
-            f"⚡ 【パターンB'：W本命カバー推奨】◎({h_hon['馬名']})の補正係数がやや控えめ(×{hon_coeff:.2f})",
-            "ev-banner-b",
-            f"◎の総合スコアは1位ですが定性係数が控えめなため、<b>『◎と◯のW本命馬連フォーメーション』</b>で◯頭・タテ目をカバーする形が有効です。"
+            "上位印に人気馬が集まりやすい構成です。安い組み合わせを避けるなら、中穴が絡む目だけ拾うか見送り（ケン）とする判断も有効です。"
         )
 
     return (
-        f"🎯 【パターンB：◎1頭軸・傾斜配分推奨】◎({h_hon['馬名']}・{hon_pop}人気 / 連対率{hon_q:.0f}%) × 穴相手{len(ana_partners)}頭",
+        f"🎯 【パターンB：◎◯軸 × ▲△注シグナル強化】◎({h_hon['馬名']}・{hon_pop}人気 / 連対率{hon_q:.0f}%) × 穴相手{len(ana_partners)}頭",
         "ev-banner-b",
-        f"最終◎({h_hon['馬名']})の軸信頼度と相手妙味のバランスが取れています。<b>『馬連 ◎－◯▲△注（3〜4点）』に絞り、払い戻しが均等になるよう傾斜配分</b>するのが基本です。"
+        f"◎◯で軸・本線を押さえつつ、▲△注に統計シグナル（💎）が効いた穴馬を配置しています。オッズを見て妙味のある組み合わせを拾ってください。"
     )
 
 # ==========================================
-# 🧠 コア計算＆Gemini実行関数
+# 🧠 コア計算＆Gemini実行関数（◎◯維持 × ▲△注シグナル強化版）
 # ==========================================
 def run_gemini_for_race(t_id, max_retries=4):
     t_rows = df_future[df_future['race_id'].astype(str) == str(t_id)]
@@ -798,7 +794,7 @@ def run_gemini_for_race(t_id, max_retries=4):
 
     prompt = f"""
 以下の出走馬データに基づき、全出走馬（{total_horses}頭すべて）の補正係数と短評、およびレース全体のsummaryを出力してください。
-※人気・オッズは非公開です。Python1位の固定は行わず、補正後の総合スコアで最終順位が決まります。『Python未評価シグナル（💎印）』と調教・前走文脈・斤量を組み合わせて採点してください。
+※人気・オッズは非公開です。『Python未評価シグナル（💎印）』と調教・前走文脈・斤量を組み合わせて採点してください。
 
 【適用評価モード】: {mode_label}（区分:{race_cat}{' / 重賞・格上特別' if is_graded else ''}）
 【対象レース】: {r_info['place_name']} {r_info['r_num']}R 【{display_race_name}】 ({surface_info}{distance_info}m / 開催{race_day}日目)
@@ -844,48 +840,70 @@ def run_gemini_for_race(t_id, max_retries=4):
     merged['短評'] = merged['短評'].fillna('データ保留')
     
     min_cap = 0.88 if is_graded else 0.82
-    max_cap = 1.28 if is_graded else 1.32
+    max_cap = 1.30 if is_graded else 1.35
     merged['補正係数'] = merged['補正係数'].astype(float).clip(lower=min_cap, upper=max_cap)
 
     merged['オッズ'] = pd.to_numeric(merged.get('オッズ', 0.0), errors='coerce').fillna(0.0)
     
-    raw_finals, bonuses = [], []
+    # 1) ◎・◯ 軸候補スコア：従来通り win_prob * 補正係数 をベースに算出
+    axis_scores, bonuses = [], []
     for _, r in merged.iterrows():
         base_p = float(r['win_prob'])
         mult = float(r['補正係数'])
-        stat_sc = float(r.get('ana_stat_score', 0.0))
-        if r['初期印'] == '消' and mult >= 1.14 and stat_sc >= 1.3:
-            stat_boost = min(0.028, 0.008 * stat_sc)
-            raw_finals.append(base_p * mult + stat_boost)
-            bonuses.append(round(stat_boost * 100, 1))
-        else:
-            raw_finals.append(base_p * mult)
-            bonuses.append(0.0)
-            
-    merged['raw_final'] = raw_finals
-    merged['bonus_pct'] = bonuses
-    total_raw = merged['raw_final'].sum()
-    merged['final_prob'] = merged['raw_final'] / total_raw if total_raw > 0 else merged['win_prob']
+        axis_scores.append(base_p * mult)
+        bonuses.append(0.0)
+
+    merged['axis_score'] = axis_scores
+    total_axis = merged['axis_score'].sum()
+    merged['final_prob'] = merged['axis_score'] / total_axis if total_axis > 0 else merged['win_prob']
+
+    # ◎ と ◯ は従来通りの軸スコア（win_prob * 補正係数）上位2頭で決定
+    axis_ranked = merged.sort_values(by='axis_score', ascending=False).reset_index(drop=True)
+    honmei_clean = axis_ranked.iloc[0]['馬名_clean'] if len(axis_ranked) > 0 else ""
+    taikou_clean = axis_ranked.iloc[1]['馬名_clean'] if len(axis_ranked) > 1 else ""
+    axis_cleans = {c for c in [honmei_clean, taikou_clean] if c}
+
+    # 2) ▲・△・注 候補スコア：win_prob の土台を残しつつ、ana_stat_score（統計シグナル）と穴ブーストを強化（上限あり）
+    rem_df = merged[~merged['馬名_clean'].isin(axis_cleans)].copy()
+    if not rem_df.empty:
+        ana_boosts, p3_scores = [], []
+        for _, r in rem_df.iterrows():
+            base_p = float(r['win_prob'])
+            mult = float(r['補正係数'])
+            stat_sc = float(r.get('ana_stat_score', 0.0))
+            # 統計シグナル（💎）による加点ブースト（上限 +0.065 相当で暴走防止）
+            raw_b = 0.014 * stat_sc + (0.015 if (stat_sc >= 1.8 and mult >= 1.10) else 0.0)
+            capped_b = min(0.065, raw_b)
+            ana_boosts.append(round(capped_b * 100, 1))
+            # win_prob の地力土台（0.65）＋ 補正×統計強化スコア（0.35）で3番手以降を動かしやすくする
+            sc = (base_p * mult * 0.65) + (capped_b * 1.45) + (stat_sc * 0.012)
+            p3_scores.append(sc)
+
+        rem_df['bonus_pct'] = ana_boosts
+        rem_df['p3_score'] = p3_scores
+        rem_df = rem_df.sort_values(by=['p3_score', 'ana_stat_score', 'axis_score'], ascending=[False, False, False]).reset_index(drop=True)
+
+        tana_clean = rem_df.iloc[0]['馬名_clean'] if len(rem_df) > 0 else ""
+        renka_clean = rem_df.iloc[1]['馬名_clean'] if len(rem_df) > 1 else ""
+        outsiders_for_chuu = rem_df.iloc[2:].copy() if len(rem_df) > 2 else pd.DataFrame()
+        chuu_clean = select_chuu_horse(outsiders_for_chuu, race_cat=race_cat, is_graded=is_graded)
+
+        bonus_map = dict(zip(rem_df['馬名_clean'], rem_df['bonus_pct']))
+        merged['bonus_pct'] = merged['馬名_clean'].map(lambda c: bonus_map.get(c, 0.0))
+    else:
+        tana_clean, renka_clean, chuu_clean = "", "", ""
+        merged['bonus_pct'] = 0.0
+
     merged['final_quinella_prob'] = compute_quinella_probs(merged['final_prob'].values)
-    
-    ranked_df = merged.sort_values(by='final_prob', ascending=False).reset_index(drop=True)
-    honmei_clean = ranked_df.iloc[0]['馬名_clean'] if len(ranked_df) > 0 else ""
-    taikou_clean = ranked_df.iloc[1]['馬名_clean'] if len(ranked_df) > 1 else ""
-    tana_clean = ranked_df.iloc[2]['馬名_clean'] if len(ranked_df) > 2 else ""
-    renka_clean = ranked_df.iloc[3]['馬名_clean'] if len(ranked_df) > 3 else ""
-    
-    top4_cleans = {honmei_clean, taikou_clean, tana_clean, renka_clean}
-    outsiders = ranked_df[~ranked_df['馬名_clean'].isin(top4_cleans)].copy()
-    chuu_clean = select_chuu_horse(outsiders, race_cat=race_cat, is_graded=is_graded)
-    
+
     def assign_mark(m_clean):
         if m_clean == honmei_clean:
             return '◎'
         elif m_clean == taikou_clean:
             return '◯'
-        elif m_clean == tana_clean:
+        elif tana_clean and m_clean == tana_clean:
             return '▲'
-        elif m_clean == renka_clean:
+        elif renka_clean and m_clean == renka_clean:
             return '△'
         elif chuu_clean and m_clean == chuu_clean:
             return '注'
@@ -990,7 +1008,6 @@ def run_gemini_for_race(t_id, max_retries=4):
     return payload
 
 def run_batch_races(target_rids, sel_date, day_df, txt_filename, overwrite=False):
-    """複数レースを一括生成または上書き再生成し、一括テキストも更新する共通処理"""
     if not GEMINI_API_KEY:
         st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
         return
@@ -1065,7 +1082,7 @@ def build_pairs_from_payload(payload):
 def build_daily_export_text(day_label, day_df, saved_all=None):
     if saved_all is None:
         saved_all = load_saved_results()
-    lines = [f"【{day_label} 勝ちぱかくん AI予想 確定データ一覧（総合スコア軸・全685列検証済）】", "=" * 55, ""]
+    lines = [f"【{day_label} 勝ちぱかくん AI予想 確定データ一覧（◎◯軸維持 × ▲△注シグナル強化）】", "=" * 55, ""]
     
     for place in day_df['place_name'].unique():
         place_df = day_df[day_df['place_name'] == place]
@@ -1174,7 +1191,7 @@ def generate_fusion_table_from_payload(payload):
         else:
             mult_str = f"<span class='multiplier-flat'>×{mult:.2f}</span>"
         if bonus > 0:
-            mult_str += f"<br><span style='font-size:11.5px; color:#d35400;'>(統計+{bonus:.1f}%)</span>"
+            mult_str += f"<br><span style='font-size:11.5px; color:#d35400;'>(穴強化+{bonus:.1f}%)</span>"
 
         html += (
             f"<tr>"
@@ -1230,7 +1247,7 @@ def display_saved_payload(payload):
             for p in filtered_pairs
         ]
         pairs_html = "<br>".join(buy_lines)
-        title_str = f"🎟 算出買い目ベース：馬連フォーメーション（全展開時 {total_points}点 ※上の期待値判定に従い◎1頭軸への絞り込み推奨）"
+        title_str = f"🎟 算出買い目ベース：馬連フォーメーション（全展開時 {total_points}点 ※オッズを見て安い目・不要な目を調整してください）"
     else:
         pairs_html = "<span style='color:#7f8c8d;'>枠順未確定のため馬番展開待ち（枠順確定後に再計算してください）</span>"
         title_str = "🎟 算出買い目：枠順確定待ち"
@@ -1239,7 +1256,7 @@ def display_saved_payload(payload):
     <div class='sense-card'>
         <div class='sense-title'>{title_str}</div>
         <div style='font-size: 15px; color: #2c3e50; line-height: 1.8;'>
-            🎯 <b>上位評価軸</b>： <b>{u1_disp} [総合1位], {u2_disp} [総合2位]</b><br>
+            🎯 <b>上位評価軸</b>： <b>{u1_disp} [軸1], {u2_disp} [軸2]</b><br>
             <div style='margin: 8px 0; padding: 10px 14px; background-color: #f8f9fa; border-radius: 6px;'>
                 {pairs_html}
             </div>
@@ -1266,7 +1283,7 @@ if os.path.exists(LOGO_FILE):
         st.image(LOGO_FILE, use_container_width=True)
 
 with col_main:
-    st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択 & 日別一括生成／上書き再生成</div>", unsafe_allow_html=True)
+    st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択 & 日別一括生成／上書き再生成（◎◯維持 × ▲△注強化）</div>", unsafe_allow_html=True)
     if df_future.empty:
         st.warning("出馬表データがありません。")
         st.stop()
@@ -1278,7 +1295,6 @@ with col_main:
     safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
     txt_filename = os.path.join(BASE_DIR, f"blog_export_{safe_date}.txt")
 
-    # 開催日全体の対象レース一覧を構築
     all_day_target_rids = []
     for place in day_df['place_name'].unique():
         p_df = day_df[day_df['place_name'] == place]
@@ -1292,9 +1308,6 @@ with col_main:
 
     unbuilt_rids = [item for item in all_day_target_rids if item[3] not in saved_all_current]
 
-    # ==========================================
-    # 🚀 日別一括生成 ＆ 一括再生成（上書き）バー
-    # ==========================================
     col_batch1, col_batch2 = st.columns([2, 1])
     with col_batch1:
         if st.button(f"🚀 【{sel_date}】未生成レースを一括生成（残り{len(unbuilt_rids)}R）", type="primary", use_container_width=True):
@@ -1313,7 +1326,6 @@ with col_main:
             use_container_width=True
         )
 
-    # 🔁 既存データを含めた「一括再生成（上書き）」エリア
     with st.expander(f"🔁 【{sel_date}】全対象レースを一括再生成して上書き保存（全{len(all_day_target_rids)}R）", expanded=False):
         st.caption("既に保存済みの予想データをすべて最新ロジックで再計算して上書きします（API利用・数分かかります）。")
         allow_overwrite_day = st.checkbox("上書き再生成を実行することを確認しました", key=f"chk_over_{safe_date}")
@@ -1341,7 +1353,6 @@ with col_main:
                 if not is_excluded_race(r_name, surf):
                     valid_races.append((r, r_df, r_name, str(r_df['race_id'].iloc[0])))
 
-            # 競馬場単位の一括再生成（上書き）ボタン
             place_rids = [(place, rn, rnm, rid) for rn, _, rnm, rid in valid_races]
             if place_rids:
                 with st.expander(f"🔁 {place}競馬場の全{len(place_rids)}レースを一括再生成（上書き）", expanded=False):
@@ -1384,7 +1395,7 @@ if st.session_state.get('selected_race_id'):
 
     res_df, race_day = render_race_predictions(t_id)
     race_cat, mode_label, _, badge_cls, is_graded = detect_race_category(display_race_name, res_df)
-    mode_badge_html = f"<span class='{badge_cls}'>💎 {mode_label} (総合スコア軸 × 未使用321列お宝統計)</span>"
+    mode_badge_html = f"<span class='{badge_cls}'>💎 {mode_label} (◎◯維持 × ▲△注シグナル強化)</span>"
 
     st.markdown(
         f"<h2>🚀 {r_info['place_name']} {r_info['r_num']}R 【{display_race_name}】 "
