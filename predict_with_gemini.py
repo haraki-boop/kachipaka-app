@@ -194,7 +194,6 @@ def detect_race_category(race_name, df_race):
         return "古馬戦", label, old_horse_addon, "old-badge", is_graded
 
 def compute_quinella_probs(probs_array):
-    """Harvilleの公式による2着以内率（連対率）算出"""
     p = np.array(probs_array, dtype=float)
     n = len(p)
     if n == 0:
@@ -647,7 +646,6 @@ def render_race_predictions(race_id_target):
     race_cat, _, _, _, is_graded = detect_race_category(r_name, df)
     df = enrich_unused_anauma_signals(df, cache_data, race_cat, is_graded)
 
-    # Python元の順位は「初期印」として記録（◎は固定しない）
     df = df.sort_values(by=['win_prob'], ascending=False).reset_index(drop=True)
     mark_list = ['◎', '◯', '▲', '△', '☆']
     df['初期印'] = [mark_list[i] if i < len(mark_list) else '消' for i in range(len(df))]
@@ -735,7 +733,7 @@ def evaluate_betting_strategy(horses_list):
     )
 
 # ==========================================
-# 🧠 コア計算＆Gemini実行関数（◎固定なし：総合スコア順で印決定）
+# 🧠 コア計算＆Gemini実行関数
 # ==========================================
 def run_gemini_for_race(t_id, max_retries=4):
     t_rows = df_future[df_future['race_id'].astype(str) == str(t_id)]
@@ -851,7 +849,6 @@ def run_gemini_for_race(t_id, max_retries=4):
 
     merged['オッズ'] = pd.to_numeric(merged.get('オッズ', 0.0), errors='coerce').fillna(0.0)
     
-    # ◎固定なし：補正後スコア（win_prob * 補正係数 + 統計ブースト）で全頭順位を決定
     raw_finals, bonuses = [], []
     for _, r in merged.iterrows():
         base_p = float(r['win_prob'])
@@ -991,6 +988,38 @@ def run_gemini_for_race(t_id, max_retries=4):
     }
     save_race_result(t_id, payload)
     return payload
+
+def run_batch_races(target_rids, sel_date, day_df, txt_filename, overwrite=False):
+    """複数レースを一括生成または上書き再生成し、一括テキストも更新する共通処理"""
+    if not GEMINI_API_KEY:
+        st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
+        return
+    if not target_rids:
+        st.info("対象となるレースがありません。")
+        return
+
+    prog = st.progress(0)
+    status_txt = st.empty()
+    mode_word = "上書き再生成" if overwrite else "一括生成"
+
+    for idx, (pl, rn, rnm, rid) in enumerate(target_rids):
+        status_txt.info(f"⏳ ({idx+1}/{len(target_rids)}) {pl}{rn}R 【{rnm}】 を{mode_word}中...（4秒間隔）")
+        try:
+            run_gemini_for_race(rid)
+        except Exception as e:
+            st.error(f"❌ {pl}{rn}R エラー: {e}")
+        prog.progress((idx + 1) / len(target_rids))
+        if idx < len(target_rids) - 1:
+            time.sleep(4.0)
+
+    saved_after = load_saved_results()
+    export_txt = build_daily_export_text(sel_date, day_df, saved_after)
+    with open(txt_filename, "w", encoding="utf-8") as f:
+        f.write(export_txt)
+
+    status_txt.success(f"✅ 【{sel_date}】{len(target_rids)}レースの{mode_word}が完了しました！（保存先: {txt_filename}）")
+    time.sleep(1.0)
+    st.rerun()
 
 def ensure_payload_fields(payload):
     horses = payload.get('horses', [])
@@ -1237,7 +1266,7 @@ if os.path.exists(LOGO_FILE):
         st.image(LOGO_FILE, use_container_width=True)
 
 with col_main:
-    st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択 & 日別一括生成（全685列完全検証・◎固定なし総合スコア版）</div>", unsafe_allow_html=True)
+    st.markdown("<div class='section-header' style='margin-top: 0;'>🎯 レース選択 & 日別一括生成／上書き再生成</div>", unsafe_allow_html=True)
     if df_future.empty:
         st.warning("出馬表データがありません。")
         st.stop()
@@ -1249,44 +1278,30 @@ with col_main:
     safe_date = re.sub(r'[\\/:*?"<>|()]', '_', sel_date)
     txt_filename = os.path.join(BASE_DIR, f"blog_export_{safe_date}.txt")
 
+    # 開催日全体の対象レース一覧を構築
+    all_day_target_rids = []
+    for place in day_df['place_name'].unique():
+        p_df = day_df[day_df['place_name'] == place]
+        for r_num in sorted(p_df['r_num'].unique()):
+            r_sub = p_df[p_df['r_num'] == r_num]
+            r_name = str(r_sub['race_name'].iloc[0]).strip()
+            surf = str(r_sub['surface'].iloc[0]).strip()
+            rid = str(r_sub['race_id'].iloc[0])
+            if not is_excluded_race(r_name, surf):
+                all_day_target_rids.append((place, r_num, r_name, rid))
+
+    unbuilt_rids = [item for item in all_day_target_rids if item[3] not in saved_all_current]
+
+    # ==========================================
+    # 🚀 日別一括生成 ＆ 一括再生成（上書き）バー
+    # ==========================================
     col_batch1, col_batch2 = st.columns([2, 1])
     with col_batch1:
-        if st.button(f"🚀 【{sel_date}】未生成レースを一括生成＆自動保存（新馬・障害除外）", type="primary", use_container_width=True):
-            if not GEMINI_API_KEY:
-                st.error("【設定エラー】GEMINI_API_KEYが設定されていません。")
-                st.stop()
-            target_rids = []
-            for place in day_df['place_name'].unique():
-                p_df = day_df[day_df['place_name'] == place]
-                for r_num in sorted(p_df['r_num'].unique()):
-                    r_sub = p_df[p_df['r_num'] == r_num]
-                    r_name = str(r_sub['race_name'].iloc[0]).strip()
-                    surf = str(r_sub['surface'].iloc[0]).strip()
-                    rid = str(r_sub['race_id'].iloc[0])
-                    if is_excluded_race(r_name, surf) or rid in saved_all_current:
-                        continue
-                    target_rids.append((place, r_num, r_name, rid))
-            
-            if not target_rids:
+        if st.button(f"🚀 【{sel_date}】未生成レースを一括生成（残り{len(unbuilt_rids)}R）", type="primary", use_container_width=True):
+            if not unbuilt_rids:
                 st.success(f"✅ 【{sel_date}】対象全レースは既に生成済みです！")
             else:
-                prog = st.progress(0)
-                status_txt = st.empty()
-                for idx, (pl, rn, rnm, rid) in enumerate(target_rids):
-                    status_txt.info(f"⏳ ({idx+1}/{len(target_rids)}) {pl}{rn}R 【{rnm}】 を統計×定性鑑定中...（4秒間隔）")
-                    try:
-                        run_gemini_for_race(rid)
-                    except Exception as e:
-                        st.error(f"❌ {pl}{rn}R エラー: {e}")
-                    prog.progress((idx + 1) / len(target_rids))
-                    if idx < len(target_rids) - 1:
-                        time.sleep(4.0)
-                saved_after = load_saved_results()
-                export_txt = build_daily_export_text(sel_date, day_df, saved_after)
-                with open(txt_filename, "w", encoding="utf-8") as f:
-                    f.write(export_txt)
-                status_txt.success(f"✅ 【{sel_date}】残り{len(target_rids)}レースの生成が完了しました！")
-                st.rerun()
+                run_batch_races(unbuilt_rids, sel_date, day_df, txt_filename, overwrite=False)
 
     export_txt_now = build_daily_export_text(sel_date, day_df, saved_all_current)
     with col_batch2:
@@ -1297,6 +1312,18 @@ with col_main:
             mime="text/plain",
             use_container_width=True
         )
+
+    # 🔁 既存データを含めた「一括再生成（上書き）」エリア
+    with st.expander(f"🔁 【{sel_date}】全対象レースを一括再生成して上書き保存（全{len(all_day_target_rids)}R）", expanded=False):
+        st.caption("既に保存済みの予想データをすべて最新ロジックで再計算して上書きします（API利用・数分かかります）。")
+        allow_overwrite_day = st.checkbox("上書き再生成を実行することを確認しました", key=f"chk_over_{safe_date}")
+        if st.button(
+            f"♻️ 【{sel_date}】全{len(all_day_target_rids)}レースを一括再生成＆上書き保存",
+            disabled=not allow_overwrite_day,
+            use_container_width=True,
+            key=f"btn_over_day_{safe_date}"
+        ):
+            run_batch_races(all_day_target_rids, sel_date, day_df, txt_filename, overwrite=True)
 
     with st.expander(f"📋 【{sel_date}】一括出力テキスト確認", expanded=False):
         st.text_area("確定買い目・全印データ", value=export_txt_now, height=300, label_visibility="collapsed")
@@ -1312,13 +1339,25 @@ with col_main:
                 r_name = str(r_df.get('race_name', pd.Series([''])).iloc[0]).strip()
                 surf = str(r_df.get('surface', pd.Series([''])).iloc[0]).strip()
                 if not is_excluded_race(r_name, surf):
-                    valid_races.append((r, r_df, r_name))
+                    valid_races.append((r, r_df, r_name, str(r_df['race_id'].iloc[0])))
+
+            # 競馬場単位の一括再生成（上書き）ボタン
+            place_rids = [(place, rn, rnm, rid) for rn, _, rnm, rid in valid_races]
+            if place_rids:
+                with st.expander(f"🔁 {place}競馬場の全{len(place_rids)}レースを一括再生成（上書き）", expanded=False):
+                    allow_pl = st.checkbox(f"{place}の全{len(place_rids)}レースを上書き再生成する", key=f"chk_pl_{safe_date}_{place}")
+                    if st.button(
+                        f"♻️ {place}競馬場 一括再生成＆上書き保存",
+                        disabled=not allow_pl,
+                        key=f"btn_over_pl_{safe_date}_{place}"
+                    ):
+                        run_batch_races(place_rids, sel_date, day_df, txt_filename, overwrite=True)
+
             for j in range(0, len(valid_races), 6):
                 cols = st.columns(6)
                 for k in range(6):
                     if j + k < len(valid_races):
-                        r, r_df, r_name = valid_races[j + k]
-                        r_id = str(r_df['race_id'].iloc[0])
+                        r, r_df, r_name, r_id = valid_races[j + k]
                         done_mark = "✅ " if r_id in saved_all_current else ""
                         btn_txt = f"{done_mark}{r}R {r_name}" if r_name and r_name != 'nan' else f"{done_mark}{r}R"
                         if cols[k].button(btn_txt, key=f"btn_{r_id}", use_container_width=True):
@@ -1331,6 +1370,8 @@ if st.session_state.get('selected_race_id'):
         st.stop()
 
     r_info = t_rows.iloc[0]
+    st.markdown("---")
+    
     display_race_name = r_info.get('race_name', '')
     if pd.isna(display_race_name) or display_race_name == 'nan':
         display_race_name = ''
@@ -1341,7 +1382,6 @@ if st.session_state.get('selected_race_id'):
         st.info("※新馬戦および障害戦は予想対象外です。")
         st.stop()
 
-    st.markdown("---")
     res_df, race_day = render_race_predictions(t_id)
     race_cat, mode_label, _, badge_cls, is_graded = detect_race_category(display_race_name, res_df)
     mode_badge_html = f"<span class='{badge_cls}'>💎 {mode_label} (総合スコア軸 × 未使用321列お宝統計)</span>"
