@@ -216,6 +216,24 @@ def compute_quinella_probs(probs_array):
         q_probs[i] = min(0.99, p_norm[i] + second_prob)
     return q_probs
 
+def calc_axis_confidence(final_prob, final_quinella_prob, coeff, stat_score=0.0):
+    p_win = max(0.0, float(final_prob or 0.0)) * 100.0
+    p_q = max(0.0, float(final_quinella_prob or 0.0)) * 100.0
+    mult = float(coeff or 1.0)
+    st_sc = max(0.0, float(stat_score or 0.0))
+
+    raw = (p_q * 1.15) + (p_win * 0.45) + max(0.0, mult - 1.0) * 35.0 + min(8.0, st_sc * 0.8)
+    return int(round(np.clip(raw, 1.0, 100.0)))
+
+def get_confidence_rank_label(score):
+    s = int(score or 0)
+    if s >= 75:
+        return "高信頼"
+    if s >= 55:
+        return "中堅"
+    return "波乱・穴含み"
+
+
 def clean_name(text):
     if pd.isna(text):
         return ""
@@ -954,6 +972,15 @@ def run_gemini_for_race(t_id, max_retries=4):
         merged['bonus_pct'] = 0.0
 
     merged['final_quinella_prob'] = compute_quinella_probs(merged['final_prob'].values)
+    merged['軸信頼度'] = [
+        calc_axis_confidence(fp, fq, c, s)
+        for fp, fq, c, s in zip(
+            merged['final_prob'],
+            merged['final_quinella_prob'],
+            merged['補正係数'],
+            merged.get('ana_stat_score', pd.Series([0.0] * len(merged)))
+        )
+    ]
 
     def assign_mark(m_clean):
         if m_clean == honmei_clean:
@@ -1041,6 +1068,7 @@ def run_gemini_for_race(t_id, max_retries=4):
             "bonus_pct": float(r.get('bonus_pct', 0.0)),
             "final_prob": float(r.get('final_prob', 0)),
             "final_quinella_prob": float(r.get('final_quinella_prob', 0)),
+            "軸信頼度": int(r.get('軸信頼度', calc_axis_confidence(r.get('final_prob', 0), r.get('final_quinella_prob', 0), r.get('補正係数', 1.0), r.get('ana_stat_score', 0.0)))),
             "最終印": r.get('最終印', '消'),
             "短評": r.get('短評', '-')
         })
@@ -1110,6 +1138,14 @@ def ensure_payload_fields(payload):
         for idx, h in enumerate(horses):
             h['final_quinella_prob'] = float(fq_arr[idx])
     for h in horses:
+        if '軸信頼度' not in h:
+            h['軸信頼度'] = calc_axis_confidence(
+                h.get('final_prob', 0.0),
+                h.get('final_quinella_prob', 0.0),
+                h.get('補正係数', 1.0),
+                h.get('ana_stat_score', 0.0)
+            )
+    for h in horses:
         h.setdefault('推測脚質', '不明')
         h.setdefault('ana_badges_html', '-')
     return payload
@@ -1175,11 +1211,12 @@ def build_daily_export_text(day_label, day_df, saved_all=None):
                 ninki_s = f"{h['人気']}人気 {h['オッズ']:.1f}倍" if h.get('人気', 99) != 99 else "-"
                 kyaku_s = h.get('推測脚質', '不明')
                 fq_pct = h.get('final_quinella_prob', 0.0) * 100
+                conf_pt = int(h.get('軸信頼度', 0))
                 sig_s = h.get('ana_prompt_signals', '')
                 sig_disp = f" | {sig_s}" if sig_s and "特筆シグナルなし" not in sig_s else ""
                 lines.append(
                     f"  {h['最終印']} {h['馬番']} {h['馬名']} "
-                    f"({ninki_s} | 脚質:{kyaku_s} | 元:{h['win_prob']*100:.1f}% -> 補正後:{h['final_prob']*100:.1f}%[連対:{fq_pct:.1f}%] | 係数:×{h['補正係数']:.2f}{sig_disp}) : {h['短評']}"
+                    f"({ninki_s} | 脚質:{kyaku_s} | 軸信頼度:{conf_pt}点 | 元:{h['win_prob']*100:.1f}% -> 補正後:{h['final_prob']*100:.1f}%[連対:{fq_pct:.1f}%] | 係数:×{h['補正係数']:.2f}{sig_disp}) : {h['短評']}"
                 )
             lines.append(f"  [総括] {res['summary']}")
         lines.append("")
@@ -1226,7 +1263,7 @@ def generate_fusion_table_from_payload(payload):
     html += (
         "<tr><th>初期</th><th>枠</th><th>馬番</th><th style='text-align:left;'>馬名</th>"
         "<th>脚質</th><th>人気 (オッズ)</th><th style='text-align:left;'>統計特注シグナル</th>"
-        "<th>元勝率 (連対)</th><th>補正倍率</th><th>補正後勝率 (連対率)</th><th>最終印</th>"
+        "<th>軸信頼度</th><th>元勝率 (連対)</th><th>補正倍率</th><th>補正後勝率 (連対率)</th><th>最終印</th>"
         "<th style='text-align:left; min-width: 340px;'>補正理由 (統計×展開×調教×前走根拠)</th></tr>"
     )
     for h in payload['horses']:
@@ -1238,6 +1275,9 @@ def generate_fusion_table_from_payload(payload):
         q_base = h.get('quinella_prob', 0.0) * 100
         w_final = h['final_prob'] * 100
         q_final = h.get('final_quinella_prob', 0.0) * 100
+        conf_pt = int(h.get('軸信頼度', 0))
+        conf_color = "#c0392b" if conf_pt >= 75 else ("#2980b9" if conf_pt >= 55 else "#7f8c8d")
+        conf_html = f"<b style='color:{conf_color}; font-size:15px;'>{conf_pt}点</b>" 
         mult = h['補正係数']
         bonus = h.get('bonus_pct', 0.0)
         ninki_disp = f"{h['人気']}人気 ({h['オッズ']:.1f}倍)" if h.get('人気', 99) != 99 else "-"
@@ -1259,6 +1299,7 @@ def generate_fusion_table_from_payload(payload):
             f"<td style='text-align:left; font-weight:bold;'>{h['馬名']}</td>"
             f"<td>{kyaku_disp}</td><td>{ninki_disp}</td>"
             f"<td style='text-align:left; white-space:normal; max-width:230px;'>{sig_html}</td>"
+            f"<td>{conf_html}</td>"
             f"<td>{w_base:.1f}% <span style='color:#7f8c8d; font-size:12.5px;'>({q_base:.0f}%)</span></td>"
             f"<td>{mult_str}</td>"
             f"<td><b style='color:#e74c3c; font-size:15.5px;'>{w_final:.1f}%</b> "
@@ -1295,7 +1336,8 @@ def display_saved_payload(payload):
     filtered_pairs = build_pairs_from_payload(payload)
     total_points = len(filtered_pairs)
 
-    u1_disp = f"◎{h1['馬番']}({h1['馬名']})" if h1 else "-"
+    u1_conf = f"・軸信頼度{int(h1.get('軸信頼度', 0))}点[{get_confidence_rank_label(h1.get('軸信頼度', 0))}]" if h1 else ""
+    u1_disp = f"◎{h1['馬番']}({h1['馬名']}{u1_conf})" if h1 else "-"
     u2_disp = f"◯{h2['馬番']}({h2['馬名']})" if h2 else "-"
     chuu_ninki_str = f" / {h_chuu['人気']}人気 {h_chuu['オッズ']:.1f}倍" if h_chuu and h_chuu.get('人気', 99) != 99 else ""
     chuu_alert = (
