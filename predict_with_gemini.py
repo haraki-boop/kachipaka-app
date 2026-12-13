@@ -222,8 +222,14 @@ def calc_axis_confidence(final_prob, final_quinella_prob, coeff, stat_score=0.0)
     mult = float(coeff or 1.0)
     st_sc = max(0.0, float(stat_score or 0.0))
 
-    raw = (p_q * 1.15) + (p_win * 0.45) + max(0.0, mult - 1.0) * 35.0 + min(8.0, st_sc * 0.8)
-    return int(round(np.clip(raw, 1.0, 100.0)))
+    raw = (
+        (p_q * 1.65)
+        + (p_win * 0.90)
+        + max(0.0, mult - 1.0) * 90.0
+        + min(22.0, st_sc * 2.5)
+        + 10.0
+    )
+    return int(round(np.clip(raw, 5.0, 100.0)))
 
 def get_confidence_rank_label(score):
     s = int(score or 0)
@@ -928,18 +934,29 @@ def run_gemini_for_race(t_id, max_retries=4):
     merged['補正係数'] = merged['補正係数'].astype(float).clip(lower=min_cap, upper=max_cap)
     merged['オッズ'] = pd.to_numeric(merged.get('オッズ', 0.0), errors='coerce').fillna(0.0)
     
-    # 1) ◎・◯ は従来通りの軸スコア（win_prob * 補正係数）で決定
-    merged['axis_score'] = merged['win_prob'].astype(float) * merged['補正係数'].astype(float)
-    total_axis = merged['axis_score'].sum()
-    merged['final_prob'] = merged['axis_score'] / total_axis if total_axis > 0 else merged['win_prob']
+    # 1) 万馬券特化軸スコア：基礎勝率×補正係数に穴/巻き返しシグナルを加味
+    merged['upside_boost'] = (
+        np.clip(merged.get('ana_stat_score', 0.0).astype(float), 0.0, 8.0) * 0.018
+        + np.maximum(0.0, merged['補正係数'].astype(float) - 1.15) * 0.12
+    )
+    merged['axis_score'] = (merged['win_prob'].astype(float) * merged['補正係数'].astype(float)) + merged['upside_boost']
 
-    axis_ranked = merged.sort_values(by='axis_score', ascending=False).reset_index(drop=True)
+    def _manbaken_axis_key(row):
+        pop_v = float(row.get('人気', 99) or 99)
+        st_v = float(row.get('ana_stat_score', 0.0) or 0.0)
+        cf_v = float(row.get('補正係数', 1.0) or 1.0)
+        chalk_penalty = -0.04 if (pop_v == 1.0 and st_v < 3.0 and cf_v < 1.25) else 0.0
+        return float(row['axis_score']) + chalk_penalty
+
+    merged['_mb_key'] = merged.apply(_manbaken_axis_key, axis=1)
+    axis_ranked = merged.sort_values(by=['_mb_key', 'axis_score'], ascending=[False, False]).reset_index(drop=True)
     honmei_clean = axis_ranked.iloc[0]['馬名_clean'] if len(axis_ranked) > 0 else ""
     taikou_clean = axis_ranked.iloc[1]['馬名_clean'] if len(axis_ranked) > 1 else ""
     axis_cleans = {c for c in [honmei_clean, taikou_clean] if c}
 
     # 2) ▲・△・注 は加算方式（0.50 / 1.50 / 0.015）＋穴ブーストで穴馬が滑り込みやすくする
     rem_df = merged[~merged['馬名_clean'].isin(axis_cleans)].copy()
+    p3_score_map = {}
     if not rem_df.empty:
         p3_scores, p3_bonuses = [], []
         for _, r in rem_df.iterrows():
@@ -966,11 +983,32 @@ def run_gemini_for_race(t_id, max_retries=4):
         )
 
         bonus_map = dict(zip(rem_df['馬名_clean'], rem_df['bonus_pct']))
+        p3_score_map = dict(zip(rem_df['馬名_clean'], rem_df['p3_score']))
         merged['bonus_pct'] = merged['馬名_clean'].map(lambda c: bonus_map.get(c, 0.0))
     else:
         tana_clean, renka_clean, chuu_clean = "", "", ""
         merged['bonus_pct'] = 0.0
 
+    # 表示用の補正後勝率・連対率は、印の序列（◎>◯>▲>△>注>消）と矛盾しない評価重みで算出
+    disp_weights = []
+    for _, r in merged.iterrows():
+        c_name = r['馬名_clean']
+        if c_name == honmei_clean:
+            w_d = max(float(r['axis_score']) * 1.15, 0.14)
+        elif c_name == taikou_clean:
+            w_d = max(float(r['axis_score']) * 1.05, 0.12)
+        elif c_name == tana_clean:
+            w_d = max(p3_score_map.get(c_name, 0.08) * 1.10, 0.10)
+        elif c_name == renka_clean:
+            w_d = max(p3_score_map.get(c_name, 0.06) * 0.95, 0.085)
+        elif c_name == chuu_clean:
+            w_d = max(p3_score_map.get(c_name, 0.05) * 0.85, 0.07)
+        else:
+            w_d = min(float(r['win_prob']) * float(r['補正係数']) * 0.35, 0.06)
+        disp_weights.append(max(0.005, w_d))
+
+    w_arr = np.array(disp_weights, dtype=float)
+    merged['final_prob'] = w_arr / w_arr.sum() if w_arr.sum() > 0 else merged['win_prob']
     merged['final_quinella_prob'] = compute_quinella_probs(merged['final_prob'].values)
     merged['軸信頼度'] = [
         calc_axis_confidence(fp, fq, c, s)
@@ -1041,12 +1079,17 @@ def run_gemini_for_race(t_id, max_retries=4):
             if ax['umaban'] == tg['umaban'] or ax['umaban'] == "-" or tg['umaban'] == "-":
                 continue
             pair_key = tuple(sorted([ax['umaban'], tg['umaban']]))
-            if pair_key not in seen_pairs:
-                seen_pairs.add(pair_key)
-                filtered_pairs_data.append({
-                    "a_mark": ax['mark'], "a_umaban": ax['umaban'], "a_name": ax['name'], "a_ninki": ax['ninki'],
-                    "b_mark": tg['mark'], "b_umaban": tg['umaban'], "b_name": tg['name'], "b_ninki": tg['ninki']
-                })
+            if pair_key in seen_pairs:
+                continue
+            p_a = int(ax.get('ninki', 99))
+            p_b = int(tg.get('ninki', 99))
+            if p_a <= 3 and p_b <= 3 and (p_a + p_b) <= 4:
+                continue
+            seen_pairs.add(pair_key)
+            filtered_pairs_data.append({
+                "a_mark": ax['mark'], "a_umaban": ax['umaban'], "a_name": ax['name'], "a_ninki": ax['ninki'],
+                "b_mark": tg['mark'], "b_umaban": tg['umaban'], "b_name": tg['name'], "b_ninki": tg['ninki']
+            })
 
     horses_records = []
     for _, r in merged.iterrows():
