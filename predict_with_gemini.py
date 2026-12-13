@@ -222,14 +222,20 @@ def calc_axis_confidence(final_prob, final_quinella_prob, coeff, stat_score=0.0)
     mult = float(coeff or 1.0)
     st_sc = max(0.0, float(stat_score or 0.0))
 
+    # 印による固定加点・キャップは使わず、数値差がそのまま反映されるよう天井付近を緩やかに圧縮
     raw = (
-        (p_q * 1.65)
-        + (p_win * 0.90)
-        + max(0.0, mult - 1.0) * 90.0
-        + min(22.0, st_sc * 2.5)
-        + 10.0
+        (p_q * 1.15)
+        + (p_win * 0.65)
+        + max(0.0, mult - 1.0) * 55.0
+        + min(16.0, st_sc * 1.8)
+        + 8.0
     )
-    return int(round(np.clip(raw, 5.0, 100.0)))
+    if raw <= 80.0:
+        score = raw
+    else:
+        # 80点超は100点に張り付きすぎないよう対数・指数で緩やかに伸ばす
+        score = 80.0 + 20.0 * (1.0 - np.exp(-(raw - 80.0) / 28.0))
+    return int(round(np.clip(score, 5.0, 99.0)))
 
 def get_confidence_rank_label(score):
     s = int(score or 0)
